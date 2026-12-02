@@ -1,4 +1,5 @@
 // One config file = one profile: scope + keys + ciphers + apply rules + selftest vectors.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { toBytes } from './encoding.mjs';
@@ -281,9 +282,78 @@ export function inScope(profile, host, port, pathname) {
   return profile.scope.some((s) => hostMatch(s.host, h) && (s.port == null || s.port === port) && s.pathRe.test(pathname));
 }
 
-/** Check exported plaintext/ciphertext pairs against the config. Returns [{cipher, ok, error?}]. */
+// ---- integrity vectors: {integrity: <rule index>, input: <signed text>, output: <digest as sent>} ----
+// The digest as the page wrote it, read every way it could be: [{encoding, bytes}].
+function digestReadings(text) {
+  const s = String(text || '').trim();
+  const out = [];
+  if (/^[0-9a-fA-F]+$/.test(s) && s.length % 2 === 0) {
+    out.push({ encoding: /[A-F]/.test(s) && !/[a-f]/.test(s) ? 'hex-upper' : 'hex', bytes: Buffer.from(s, 'hex') });
+  }
+  if (/^[A-Za-z0-9+/]+={0,2}$/.test(s)) out.push({ encoding: 'base64', bytes: Buffer.from(s, 'base64') });
+  if (/^[A-Za-z0-9_-]+$/.test(s) && /[-_]/.test(s)) out.push({ encoding: 'base64url', bytes: Buffer.from(s, 'base64url') });
+  return out;
+}
+// Other ways the same static key text may have been meant (a hex-looking string used as text, or the reverse).
+function keyAlternatives(spec) {
+  if (!spec || spec.source !== 'static' || typeof spec.value !== 'string') return [];
+  const enc = spec.encoding || 'utf8';
+  const v = spec.value;
+  const alts = [];
+  if (enc !== 'utf8') alts.push({ encoding: 'utf8', bytes: Buffer.from(v, 'utf8') });
+  if (enc !== 'hex' && /^[0-9a-fA-F]+$/.test(v) && v.length % 2 === 0) alts.push({ encoding: 'hex', bytes: Buffer.from(v, 'hex') });
+  if (enc !== 'base64' && /^[A-Za-z0-9+/]+={0,2}$/.test(v) && v.length % 4 === 0) alts.push({ encoding: 'base64', bytes: Buffer.from(v, 'base64') });
+  return alts;
+}
+function integrityDigest(rule, key, input) {
+  const alg = (rule.alg || 'sha256').toLowerCase();
+  if (rule.type === 'hash') return crypto.createHash(alg).update(String(input), 'utf8').digest();
+  return crypto.createHmac(alg, key).update(String(input), 'utf8').digest();
+}
+const sameBytes = (a, b) => a.length === b.length && crypto.timingSafeEqual(a, b);
+
+/**
+ * Recompute a captured hmac/hash over its captured input. A mismatch is retried with the key text read another
+ * way (utf8 / hex / base64); a match there, or in another output encoding, fixes the loaded rule for this
+ * session and says so -- the config file is not changed.
+ */
+function integritySelftest(profile, v) {
+  const label = `integrity#${v.integrity}`;
+  const rule = profile.integrity[v.integrity];
+  if (!rule) return { cipher: label, ok: false, error: 'no integrity rule at this index' };
+  if (rule.type !== 'hmac' && rule.type !== 'hash') return { cipher: label, ok: true, note: `${rule.type}: not checked` };
+  const seen = digestReadings(v.output);
+  if (!seen.length) return { cipher: label, ok: false, error: 'captured output is not hex/base64' };
+  const keys = rule.type === 'hash' ? [{ encoding: null, bytes: null }]
+    : [{ encoding: (profile.keySpecs[rule.key] || {}).encoding || 'utf8', bytes: profile.keyStore[rule.key] }, ...keyAlternatives(profile.keySpecs[rule.key])];
+  try {
+    for (const [i, k] of keys.entries()) {
+      if (rule.type === 'hmac' && !k.bytes) continue;
+      const d = integrityDigest(rule, k.bytes, v.input);
+      const hit = seen.find((r) => sameBytes(r.bytes, d));
+      if (!hit) continue;
+      const notes = [];
+      if (i > 0) {
+        profile.keyStore[rule.key] = k.bytes;
+        notes.push(`key "${rule.key}" reproduces the capture only as ${k.encoding}: using that (fix the config)`);
+      }
+      const want = rule.outEncoding || 'hex';
+      if (hit.encoding !== want && !(want === 'hex' && hit.encoding === 'hex-upper' && v.output === v.output.toLowerCase())) {
+        rule.outEncoding = hit.encoding;
+        notes.push(`outEncoding ${want} -> ${hit.encoding} (as captured)`);
+      }
+      return notes.length ? { cipher: label, ok: true, note: notes.join('; ') } : { cipher: label, ok: true };
+    }
+  } catch (e) {
+    return { cipher: label, ok: false, error: e.message };
+  }
+  return { cipher: label, ok: false, error: `${rule.type} ${rule.alg || 'sha256'} over the captured input does not give the captured output (key or alg differs)` };
+}
+
+/** Check exported plaintext/ciphertext pairs against the config. Returns [{cipher, ok, error?, note?}]. */
 export function selftest(profile) {
   return profile.selftestVectors.map((v) => {
+    if (v.integrity != null) return integritySelftest(profile, v);
     const c = profile.ciphers[v.cipher];
     if (!c) return { cipher: v.cipher, ok: false, error: 'unknown cipher' };
     if (c.oracle) return { cipher: v.cipher, ok: true, note: 'oracle: computed by the page, checked when used' };

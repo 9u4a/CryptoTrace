@@ -196,11 +196,12 @@
     const seen = new Set();
     const count = {};
     return list.filter((v) => {
-      const k = JSON.stringify([v.cipher, v.plain, v.ciphertext, v.iv]);
+      const k = JSON.stringify([v.cipher, v.plain, v.ciphertext, v.iv, v.integrity, v.input, v.output]);
       if (seen.has(k)) return false;
       seen.add(k);
-      count[v.cipher] = (count[v.cipher] || 0) + 1;
-      return count[v.cipher] <= SELFTEST_PER_CIPHER;
+      const owner = v.integrity != null ? 'integrity#' + v.integrity : v.cipher;
+      count[owner] = (count[owner] || 0) + 1;
+      return count[owner] <= SELFTEST_PER_CIPHER;
     });
   }
   window.capSelftest = capSelftest;
@@ -562,6 +563,12 @@
       if (shape.note) notes.push(shape.note);
       rule._note = notes.join('; ');
       cfg.integrity.push(rule);
+      // The captured call itself as a load-time check of key, alg and output encoding.
+      const signed = r.input && r.input.value;
+      const written = (r.apply && r.apply.token) || (r.output && r.output.value);
+      if (signed != null && written && String(signed).length <= 4096) {
+        cfg.selftest.push({ integrity: cfg.integrity.length - 1, input: String(signed), output: String(written) });
+      }
     }
 
     // One location used by different ciphers at different endpoints: pin each of those rules to its endpoint.

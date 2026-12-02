@@ -85,3 +85,19 @@ test('prefix naming a different digest is flagged', () => {
   const { cfg } = roundTrip(BODY, 'sha1=' + hmacHex(BODY));
   assert.match(cfg.integrity.find((r) => r.type === 'hmac')._note, /format names sha1/);
 });
+
+test('the captured call becomes an integrity selftest that passes', () => {
+  const rec = { lib: 'cryptojs', op: 'hmac', alg: { name: 'SHA256' }, key: { encoding: 'cryptojs', value: KEY },
+    input: { encoding: 'utf8', value: BODY }, output: { encoding: 'hex', value: hmacHex(BODY) } };
+  const t = { lib: 'transport', op: 'fetch', url: 'https://shop.test/api/pay', headers: [['X-Signature', 'sha256=' + hmacHex(BODY)]], body: { kind: 'text', sample: BODY } };
+  const records = [rec, t];
+  correlate(t, records);
+  const cfg = buildConfig(records);
+  assert.deepEqual(JSON.parse(JSON.stringify(cfg.selftest)), [{ integrity: 0, input: BODY, output: hmacHex(BODY) }]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-sig-'));
+  const file = path.join(dir, 'c.json');
+  fs.writeFileSync(file, JSON.stringify(cfg));
+  const res = createEngine().handle({ op: 'load', files: [file] }).results[0];
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.deepEqual(res.selftest, [{ cipher: 'integrity#0', ok: true }]);
+});

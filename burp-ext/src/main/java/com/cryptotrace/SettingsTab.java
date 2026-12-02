@@ -546,6 +546,7 @@ public final class SettingsTab {
                 if (!ok) bad++;
                 sb.append(' ').append(tt.get("cipher").getAsString()).append('=')
                         .append(ok ? "OK" : "FAIL(" + tt.get("error").getAsString() + ")");
+                if (tt.has("note") && !tt.get("note").isJsonNull()) sb.append(" [").append(tt.get("note").getAsString()).append(']');
             }
             append(sb.toString());
             if (o.has("sessionKeysKept")) append("  kept " + o.get("sessionKeysKept").getAsInt() + " captured session key(s)");
