@@ -10,6 +10,7 @@ import { signData } from './cipher.mjs';
 export const INTEGRITY_TYPES = new Set(['hmac', 'hash', 'sign', 'timestamp', 'nonce', 'custom']);
 
 // Replace {token} references against the current message via read(kind, key) and prior state.
+// {sig} is the value just computed (only inside a rule's "format").
 export function resolveTemplate(tpl, read, state) {
   return String(tpl).replace(/\{([^}]+)\}/g, (_, token) => {
     const i = token.indexOf(':');
@@ -17,6 +18,7 @@ export function resolveTemplate(tpl, read, state) {
     const key = i < 0 ? null : token.slice(i + 1).trim();
     if (kind === 'ts') return state.ts ?? '';
     if (kind === 'nonce') return state.nonce ?? '';
+    if (kind === 'sig') return state.sig ?? '';
     return read(kind, key);
   });
 }
@@ -26,6 +28,13 @@ function timestamp(format) {
   if (format === 's') return String(Math.floor(now / 1000));
   if (format === 'iso') return new Date(now).toISOString();
   return String(now); // ms (default)
+}
+
+// The written value: the signature alone, or the rule's "format" around it, e.g. "sha256={sig}" or
+// "t={ts},v1={sig}" (a signature header that carries a prefix, a version tag or the signed timestamp).
+function formatted(rule, sig, read, state) {
+  if (!rule.format) return sig;
+  return resolveTemplate(rule.format, read, { ...state, sig });
 }
 
 // Compute one rule's value and update state. ctx = { read, keyStore, state, loadCustom }.
@@ -42,13 +51,13 @@ export function computeRule(rule, ctx) {
     }
     case 'hash': {
       const input = resolveTemplate(rule.input ?? '{body}', read, state);
-      return fromBytes(crypto.createHash((rule.alg || 'sha256').toLowerCase()).update(input, 'utf8').digest(), rule.outEncoding || 'hex');
+      return formatted(rule, fromBytes(crypto.createHash((rule.alg || 'sha256').toLowerCase()).update(input, 'utf8').digest(), rule.outEncoding || 'hex'), read, state);
     }
     case 'hmac': {
       const key = keyStore[rule.key];
       if (!key) throw new Error(`hmac integrity: unknown key "${rule.key}"`);
       const input = resolveTemplate(rule.input ?? '{body}', read, state);
-      return fromBytes(crypto.createHmac((rule.alg || 'sha256').toLowerCase(), key).update(input, 'utf8').digest(), rule.outEncoding || 'hex');
+      return formatted(rule, fromBytes(crypto.createHmac((rule.alg || 'sha256').toLowerCase(), key).update(input, 'utf8').digest(), rule.outEncoding || 'hex'), read, state);
     }
     case 'sign': {
       const key = keyStore[rule.key];
@@ -56,7 +65,7 @@ export function computeRule(rule, ctx) {
       const input = resolveTemplate(rule.input ?? '{body}', read, state);
       const alg = (rule.alg || 'sha256').toLowerCase();
       const sig = signData(alg === 'none' ? null : alg, key, Buffer.from(input, 'utf8'), { padding: rule.padding, saltLength: rule.saltLength });
-      return fromBytes(sig, rule.outEncoding || 'base64');
+      return formatted(rule, fromBytes(sig, rule.outEncoding || 'base64'), read, state);
     }
     case 'custom': {
       const sign = ctx.loadCustom(rule);

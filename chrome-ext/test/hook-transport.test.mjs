@@ -42,7 +42,7 @@ test('a FormData body is described as multipart text fields (files skipped)', as
 
 test('JSON and plain text bodies keep their existing description', async () => {
   await fetch('/a', { method: 'POST', body: JSON.stringify({ data: 'xyz' }) });
-  assert.deepEqual(lastSent().body, { kind: 'json', fields: [{ path: '$.data', value: 'xyz' }] });
+  assert.deepEqual(lastSent().body, { kind: 'json', fields: [{ path: '$.data', value: 'xyz' }], raw: '{"data":"xyz"}' });
   await fetch('/b', { method: 'POST', body: 'U2FsdGVkX1+abc==' }); // base64 with '=' padding is not a form
   assert.deepEqual(lastSent().body, { kind: 'text', sample: 'U2FsdGVkX1+abc==' });
 });
@@ -55,7 +55,7 @@ test('fetch(new Request(...)) reports the Request body (read from a clone)', asy
   await tick();
   const r = lastOp('fetch');
   assert.equal(r.url, 'http://api.test/r');
-  assert.deepEqual(r.body, { kind: 'json', fields: [{ path: '$.enc', value: 'cipher-in-request' }] });
+  assert.deepEqual(r.body, { kind: 'json', fields: [{ path: '$.enc', value: 'cipher-in-request' }], raw: '{"enc":"cipher-in-request"}' });
 });
 
 test('navigator.sendBeacon bodies are reported and still sent', async () => {
@@ -69,7 +69,7 @@ test('WebSocket.send messages are reported with the socket URL', async () => {
   ws.send(JSON.stringify({ t: 'msg', payload: 'U2VjcmV0UGF5bG9hZA==' }));
   const r = lastOp('websocket');
   assert.equal(r.url, 'wss://api.test/stream');
-  assert.deepEqual(r.body, { kind: 'json', fields: [{ path: '$.t', value: 'msg' }, { path: '$.payload', value: 'U2VjcmV0UGF5bG9hZA==' }] });
+  assert.deepEqual(r.body, { kind: 'json', fields: [{ path: '$.t', value: 'msg' }, { path: '$.payload', value: 'U2VjcmV0UGF5bG9hZA==' }], raw: '{"t":"msg","payload":"U2VjcmV0UGF5bG9hZA=="}' });
   assert.deepEqual(ws.sent.length, 1, 'message still sent');
 });
 

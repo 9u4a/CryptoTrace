@@ -47,7 +47,8 @@
           }
         };
         walk(j, '$');
-        return { kind: 'json', fields };
+        // the exact text too (capped): a signature is often computed over the whole serialized body
+        return body.length <= MAX_TEXT_SAMPLE ? { kind: 'json', fields, raw: body } : { kind: 'json', fields };
       }
     } catch (_) { /* not json */ }
     // A long session would otherwise keep every large page/response body in the panel. A whole-body ciphertext

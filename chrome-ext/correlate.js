@@ -66,9 +66,36 @@
     if (cipherMatch(value, target)) {
       const v = String(value);
       if (v === target || _urldec(v) === target || v.replace(/=+$/, '') === String(target).replace(/=+$/, '')) return {};
-      return byteMatch(value, rec, key) || {};
+      const bm = byteMatch(value, rec, key);
+      if (bm) return bm;
+      return isDigest(rec) ? { token: String(target), sent: capSent(v) } : {};
     }
-    return byteMatch(value, rec, key);
+    const bm = byteMatch(value, rec, key);
+    // a whole-value digest written differently (upper-case hex, base64): keep the exact text for its case
+    if (bm && isDigest(rec) && !bm.ivPrefix) return { ...bm, token: String(value).trim() };
+    return bm || (isDigest(rec) ? tokenMatch(value, rec, key) : null);
+  }
+  // A hash/HMAC/signature output is often one part of a larger value: "sha256=<hex>", "t=..,v1=<hex>",
+  // "Signature keyId=..,signature=<b64>". Keep the whole sent value so the config can rebuild it around
+  // the new signature, and the exact token so its encoding/case is known.
+  const isDigest = (rec) => rec && (rec.op === 'hmac' || rec.op === 'hash' || rec.op === 'digest' || rec.op === 'sign');
+  const capSent = (v) => (v.length <= 1024 ? v : null);
+  function tokenMatch(value, rec, key) {
+    const v = String(value || '');
+    if (v.length > 1024) return null;
+    const ct = recordedBytes(rec[key]);
+    if (!ct || ct.length < MIN_CT) return null;
+    for (const tok of v.split(/[\s,;:="]+/)) {
+      if (tok.length < MIN_CT || tok === v) continue;
+      // the '=' separator cuts base64 padding off: try the token with its padding first
+      const padded = v.slice(v.indexOf(tok)).match(/^[A-Za-z0-9+/_-]+={1,2}/);
+      for (const t of padded ? [padded[0], tok] : [tok]) {
+        for (const { encoding, bytes } of readings(t)) {
+          if (sameBytes(bytes, ct)) return { ...(encoding === rec[key].encoding ? {} : { encoding }), token: t, sent: v };
+        }
+      }
+    }
+    return null;
   }
   function byteMatch(value, rec, key) {
     const ct = recordedBytes(rec[key]);

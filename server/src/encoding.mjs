@@ -2,7 +2,8 @@
 // layers (innermost first): e.g. ["base64","hex"] means hex(ascii(base64(bytes))) on the wire.
 const NODE_ENC = { utf8: 'utf8', hex: 'hex', base64: 'base64', base64url: 'base64url', latin1: 'latin1' };
 
-export const ENCODINGS = [...Object.keys(NODE_ENC), 'base32', 'base58'];
+// hex-upper: hex written with A-F (reads like hex). Some targets compare a signature case-sensitively.
+export const ENCODINGS = [...Object.keys(NODE_ENC), 'hex-upper', 'base32', 'base58'];
 
 // ---- base32 (RFC 4648, '=' padding) ----
 const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -51,6 +52,7 @@ function base58Decode(str) {
 function toBytesOne(str, encoding) {
   if (encoding === 'base32') return base32Decode(str.trim());
   if (encoding === 'base58') return base58Decode(str.trim());
+  if (encoding === 'hex-upper') return Buffer.from(String(str).trim(), 'hex');
   const enc = NODE_ENC[encoding];
   if (!enc) throw new Error(`unknown encoding "${encoding}"`);
   if (typeof str !== 'string') throw new Error('expected a string value');
@@ -60,6 +62,7 @@ function toBytesOne(str, encoding) {
 function fromBytesOne(buf, encoding) {
   if (encoding === 'base32') return base32Encode(Buffer.from(buf));
   if (encoding === 'base58') return base58Encode(Buffer.from(buf));
+  if (encoding === 'hex-upper') return Buffer.from(buf).toString('hex').toUpperCase();
   const enc = NODE_ENC[encoding];
   if (!enc) throw new Error(`unknown encoding "${encoding}"`);
   return Buffer.from(buf).toString(enc);

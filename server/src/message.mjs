@@ -263,6 +263,7 @@ export function transform(profile, rules, msg, direction, integrity = [], reques
       const where = t.in === 'json' ? t.path : t.name || 'body';
       try {
         const value = computeRule(r, { read, keyStore: profile.keyStore || {}, state, loadCustom });
+        if (t.in === 'none') { applied.push({ in: 'none', where: r.type, integrity: r.type, ok: true }); continue; }
         if (t.in === 'header') { const i = findHeader(headers, t.name); if (i < 0) headers.push([t.name, value]); else headers[i][1] = value; }
         else if (t.in === 'query') qs = querySetOrAdd(qs, t.name, value);
         else if (t.in === 'form') body = querySetOrAdd(body, t.name, value);

@@ -156,8 +156,14 @@ function validateRules(file, rules = [], ciphers) {
 function validateIntegrity(file, rules = [], store, keySpecs) {
   return rules.map((r, i) => {
     if (!INTEGRITY_TYPES.has(r.type)) fail(file, `integrity #${i}: unknown type "${r.type}"`);
-    const t = r.target || {};
-    if (!LOCATIONS.includes(t.in)) fail(file, `integrity #${i}: target.in must be one of ${LOCATIONS.join('/')}`);
+    // A timestamp/nonce used only inside another rule's input/format (e.g. "t={ts},v1={sig}") needs no field.
+    const stateOnly = (r.type === 'timestamp' || r.type === 'nonce') && (!r.target || r.target.in === 'none');
+    const t = stateOnly ? { in: 'none' } : r.target || {};
+    if (!stateOnly && !LOCATIONS.includes(t.in)) fail(file, `integrity #${i}: target.in must be one of ${LOCATIONS.join('/')}`);
+    // hmac/hash/sign "format" wraps the signature (timestamp's own "format" is ms/s/iso, unrelated).
+    if (['hmac', 'hash', 'sign'].includes(r.type) && r.format != null && (typeof r.format !== 'string' || !r.format.includes('{sig}'))) {
+      fail(file, `integrity #${i}: "format" must be a string containing {sig}`);
+    }
     if ((t.in === 'header' || t.in === 'query' || t.in === 'form' || t.in === 'multipart') && !t.name) fail(file, `integrity #${i}: target needs "name"`);
     if (t.in === 'json' && !t.path) fail(file, `integrity #${i}: target needs "path"`);
     if ((r.type === 'hmac' || r.type === 'sign') && !(r.key in keySpecs)) fail(file, `integrity #${i}: unknown key "${r.key}"`);

@@ -444,6 +444,45 @@ export const CASES = [
     },
   },
   {
+    id: 'hmac-prefix', group: 'integrity', title: 'X-Signature = "sha256=" + HmacSHA256(body) (prefixed signature header)', expect: 'auto',
+    libs: ['/vendor/crypto-js-4.2.0.js'],
+    client() {
+      const K = CryptoJS.enc.Utf8.parse('cov-hpx-key-0016');
+      const IV = CryptoJS.enc.Utf8.parse('cov-hpx-iv--0016');
+      window.__run = async (plain) => {
+        const body = JSON.stringify({ data: CryptoJS.AES.encrypt(plain, K, { iv: IV }).toString() });
+        const sig = 'sha256=' + CryptoJS.HmacSHA256(body, 'cov-hpx-secret').toString();
+        await fetch('/cov/hmac-prefix/api', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Signature': sig }, body });
+      };
+    },
+    decrypt: (req) => {
+      const want = 'sha256=' + crypto.createHmac('sha256', 'cov-hpx-secret').update(req.body).digest('hex');
+      if (req.headers['x-signature'] !== want) throw new Error('bad signature');
+      return aes('aes-128-cbc', Buffer.from('cov-hpx-key-0016'), Buffer.from('cov-hpx-iv--0016'), b64(req.json().data));
+    },
+  },
+  {
+    id: 'hmac-versioned', group: 'integrity', title: 'X-Signature = "t=<unix s>,v1=" + HmacSHA256(t + "." + body), timestamp checked (5 min)', expect: 'auto',
+    libs: ['/vendor/crypto-js-4.2.0.js'],
+    client() {
+      const K = CryptoJS.enc.Utf8.parse('cov-hvr-key-0016');
+      const IV = CryptoJS.enc.Utf8.parse('cov-hvr-iv--0016');
+      window.__run = async (plain) => {
+        const body = JSON.stringify({ data: CryptoJS.AES.encrypt(plain, K, { iv: IV }).toString() });
+        const t = String(Math.floor(Date.now() / 1000));
+        const sig = 't=' + t + ',v1=' + CryptoJS.HmacSHA256(t + '.' + body, 'cov-hvr-secret').toString(CryptoJS.enc.Base64);
+        await fetch('/cov/hmac-versioned/api', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Signature': sig }, body });
+      };
+    },
+    decrypt: (req) => {
+      const m = /^t=(\d+),v1=(.+)$/.exec(req.headers['x-signature'] || '');
+      if (!m || Math.abs(Date.now() / 1000 - Number(m[1])) > 300) throw new Error('stale or missing timestamp');
+      const want = crypto.createHmac('sha256', 'cov-hvr-secret').update(m[1] + '.' + req.body).digest('base64');
+      if (m[2] !== want) throw new Error('bad signature');
+      return aes('aes-128-cbc', Buffer.from('cov-hvr-key-0016'), Buffer.from('cov-hvr-iv--0016'), b64(req.json().data));
+    },
+  },
+  {
     id: 'multi-field', group: 'transport', title: 'Two fields in one request, different keys and libraries (CryptoJS CBC + aes-js CTR)', expect: 'auto', markers: 2,
     libs: ['/vendor/crypto-js-4.2.0.js', '/vendor/aes-js-3.1.2.js'],
     client() {

@@ -31,6 +31,11 @@ module (`custom.mjs`): parse the ephemeral point, call `ecdhShared`, derive, the
 a key, extend the key check in `profile.mjs validateIntegrity`. Signing primitives live in
 `cipher.mjs signData` (RSA-PSS/PKCS1, ECDSA, EdDSA). Rules run on **encrypt**, after ciphers, in order.
 
+An hmac/hash/sign rule may carry `"format"`, a template around the computed value: `"sha256={sig}"`,
+`"t={ts},v1={sig}"`. `{sig}` is the value in `outEncoding` (`hex`, `hex-upper`, `base64`, ...); other tokens are
+the same as in `input`. A `timestamp`/`nonce` rule with `"target": {"in": "none"}` only sets `{ts}`/`{nonce}`
+for later rules (a timestamp that lives inside the signature value).
+
 ## Apply location (where ciphertext sits)
 `server/src/message.mjs` — add a branch in `transform` (cipher side) and the integrity read/write, and add
 the name to `LOCATIONS` in `profile.mjs`. Reuse `queryGet` / `querySetOrAdd` for key=value shapes. For

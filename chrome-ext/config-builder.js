@@ -465,6 +465,31 @@
     // (a token/signature). The analyst must set the "input" template to match the page; the captured
     // one-shot input is recorded in _note as a starting point.
     const normAlg = (a) => String((a && a.name) || 'SHA256').toLowerCase().replace(/^sha-?/, 'sha');
+    const DIGEST_BITS = { md5: 128, sha1: 160, sha224: 224, sha256: 256, sha384: 384, sha512: 512 };
+    // How the digest was written: its encoding (and hex case), and the value around it when it was one part of a
+    // larger value. The surrounding text becomes "format" with {sig}; a 10/13-digit "k=<n>" part next to it is the
+    // signed timestamp, so it becomes {ts} (and a slot for inferTemplate).
+    function sigShape(r) {
+      const a = r.apply || {};
+      const tok = a.token || String((r.output && r.output.value) || '');
+      let outEncoding = a.encoding === 'base64' || a.encoding === 'base64url' ? a.encoding : 'hex';
+      if (outEncoding === 'hex' && /[A-F]/.test(tok) && !/[a-f]/.test(tok)) outEncoding = 'hex-upper';
+      const out = { outEncoding, format: null, extra: [], ts: null, note: null };
+      if (!a.sent || !a.token || a.sent === a.token || !a.sent.includes(a.token)) return out;
+      let fmt = a.sent.replace(a.token, '{sig}');
+      fmt = fmt.replace(/(^|[,;\s])([A-Za-z_]{1,12})=(\d{13}|\d{10})(?=$|[,;\s])/, (m, pre, k, n) => {
+        out.ts = n.length === 13 ? 'ms' : 's';
+        out.extra.push({ tok: '{ts}', value: n });
+        return `${pre}${k}={ts}`;
+      });
+      out.format = fmt;
+      const bits = /^\s*(?:hmac[-_]?)?(md5|sha-?(?:1|224|256|384|512))\s*[=:]/i.exec(fmt);
+      const algBits = DIGEST_BITS[normAlg(r.alg)];
+      if (bits && algBits && DIGEST_BITS[bits[1].toLowerCase().replace('-', '')] !== algBits) {
+        out.note = `format names ${bits[1]} but the captured call used ${normAlg(r.alg)}: check which one the target verifies`;
+      }
+      return out;
+    }
     // The input template: find the request that carried this signature, then the value(s) in it whose text
     // equals what was signed -- one field, or 2-3 joined by a separator. The server recomputes the token over
     // the FINAL (re-encrypted) message, so a field that is itself encrypted is signed with its new ciphertext.
@@ -473,21 +498,24 @@
       const out = [];
       const b = t.body || {};
       if (b.kind === 'json') for (const f of b.fields || []) out.push({ tok: tokenOf({ in: 'json', path: f.path }), value: f.value });
+      if (b.kind === 'json' && typeof b.raw === 'string' && b.raw) out.push({ tok: '{body}', value: b.raw });
       else if (b.kind === 'form' || b.kind === 'multipart') for (const f of b.fields || []) out.push({ tok: tokenOf({ in: b.kind, name: f.name }), value: f.value });
       else if (b.kind === 'text' && b.sample) out.push({ tok: '{body}', value: b.sample });
       for (const [name, value] of t.headers || []) out.push({ tok: tokenOf({ in: 'header', name }), value });
       for (const [name, value] of t.query || []) out.push({ tok: tokenOf({ in: 'query', name }), value });
       return out;
     };
-    function inferTemplate(r) {
+    function inferTemplate(r, extra = []) {
       const input = String((r.input && r.input.value) || '');
       const sig = String((r.output && r.output.value) || '');
       if (!input || !sig) return null;
+      // The carrying value: the signature itself, or the larger value it was placed in ("sha256=<sig>").
+      const carried = new Set([sig, r.apply && r.apply.token, r.apply && r.apply.sent].filter(Boolean));
       for (const t of records) {
         if (t.lib !== 'transport' || t.op === 'response') continue;
         const slots = slotsOfT(t);
-        if (!slots.some((s) => s.value === sig)) continue;
-        const cand = slots.filter((s) => s.value && s.value !== sig);
+        if (!slots.some((s) => carried.has(s.value))) continue;
+        const cand = [...extra, ...slots.filter((s) => s.value && !carried.has(s.value))];
         const one = cand.find((s) => s.value === input);
         if (one) return one.tok;
         for (const sep of ['', '|', '&', ':', '.', ',', '_', '\n']) {
@@ -510,18 +538,29 @@
         : r.apply.in === 'query' ? { in: 'query', name: r.apply.name }
         : r.apply.in === 'form' || r.apply.in === 'multipart' ? { in: r.apply.in, name: r.apply.name } : { in: 'body' };
       if (cfg.integrity.some((x) => JSON.stringify(x.target) === JSON.stringify(target))) continue;
-      const rule = { type: r.op === 'hmac' ? 'hmac' : 'hash', alg: normAlg(r.alg), input: '{body}', outEncoding: 'hex', target };
+      const shape = sigShape(r);
+      const rule = { type: r.op === 'hmac' ? 'hmac' : 'hash', alg: normAlg(r.alg), input: '{body}', outEncoding: shape.outEncoding, target };
+      if (shape.format) rule.format = shape.format;
       if (r.op === 'hmac' && r.key && r.key.value != null) {
         const v = String(r.key.value);
         rule.key = keyNameFor({ source: 'static', value: v, encoding: /^[0-9a-fA-F]+$/.test(v) && v.length % 2 === 0 ? 'hex' : 'utf8' });
       }
-      const tpl = inferTemplate(r);
+      const tpl = inferTemplate(r, shape.extra);
+      const notes = [];
       if (tpl) {
         rule.input = tpl;
-        rule._note = 'input inferred from the captured call (signed value found in the same request)';
+        notes.push('input inferred from the captured call (signed value found in the same request)');
       } else {
-        rule._note = 'DRAFT: set "input" to the real template. Captured input was: ' + JSON.stringify(String((r.input && r.input.value) || '').slice(0, 120));
+        notes.push('DRAFT: set "input" to the real template. Captured input was: ' + JSON.stringify(String((r.input && r.input.value) || '').slice(0, 120)));
       }
+      if (shape.ts && (String(rule.format || '').includes('{ts}') || String(rule.input).includes('{ts}'))) {
+        // The signed timestamp lives inside the signature value: generate a fresh one per request, no field of its own.
+        if (!cfg.integrity.some((x) => x.type === 'timestamp' && x.target && x.target.in === 'none')) {
+          cfg.integrity.push({ type: 'timestamp', format: shape.ts, target: { in: 'none' } });
+        }
+      }
+      if (shape.note) notes.push(shape.note);
+      rule._note = notes.join('; ');
       cfg.integrity.push(rule);
     }
 
