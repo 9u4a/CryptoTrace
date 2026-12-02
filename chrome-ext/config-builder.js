@@ -45,8 +45,10 @@
     // Honor the captured block mode instead of forcing CBC (hook.js records cfg.mode.name).
     const mode = String(rec.mode || 'CBC').toLowerCase();
     const modeOk = ['cbc', 'cfb', 'ofb', 'ctr', 'ecb', 'gcm'].includes(mode) ? mode : 'cbc';
+    // CryptoJS padding names -> server names (server/src/cipher.mjs PADDINGS). Iso97971 = ISO/IEC 7816-4.
     const pad = String(rec.padding || 'Pkcs7').toLowerCase();
-    const padding = pad.includes('pkcs') ? 'pkcs7' : pad.includes('zero') ? 'zero' : 'none';
+    const padding = pad.includes('pkcs') ? 'pkcs7' : pad.includes('zero') ? 'zero' : pad.includes('x923') ? 'ansix923'
+      : pad.includes('10126') ? 'iso10126' : pad.includes('9797') || pad.includes('7816') ? 'iso7816' : 'none';
     if (name === 'DES') return { alg: `des-${modeOk === 'ecb' ? 'ecb' : 'cbc'}`, padding, ...io };
     if (name === 'TripleDES') return { alg: `des-ede3-${modeOk === 'ecb' ? 'ecb' : 'cbc'}`, padding, ...io };
     const spec = { alg: `aes-${aesBits(keyBytes)}-${modeOk}`, ...io }; // WordArray key + explicit IV

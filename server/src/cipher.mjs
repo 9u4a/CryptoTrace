@@ -5,27 +5,78 @@ import { toBytes, fromBytes } from './encoding.mjs';
 import { SEED_ALGS, createSeedCipher } from './seed.mjs';
 
 const OPENSSL = new Set(crypto.getCiphers());
-const BLOCK = 16;
 
-function pad(buf, padding) {
-  if (padding === 'zero') {
-    const n = (BLOCK - (buf.length % BLOCK)) % BLOCK;
-    return Buffer.concat([buf, Buffer.alloc(n)]);
-  }
-  return buf;
+// Padding schemes. pkcs7 uses OpenSSL's own padding; the rest are applied here around an unpadded cipher.
+//   zero      0x00 up to the block boundary (none when already aligned)
+//   ansix923  0x00 ... n          (ANSI X9.23: always 1..block bytes, last byte = count)
+//   iso10126  random ... n        (ISO 10126: same, random filler)
+//   iso7816   0x80 0x00 ...       (ISO/IEC 7816-4 / ISO 9797-1 method 2: always at least the 0x80)
+//   none      nothing (input must already be aligned)
+export const PADDINGS = ['pkcs7', 'none', 'zero', 'ansix923', 'iso10126', 'iso7816'];
+const PADDING_ALIASES = {
+  pkcs7: 'pkcs7', pkcs5: 'pkcs7', pkcs7padding: 'pkcs7', pkcs5padding: 'pkcs7',
+  none: 'none', nopadding: 'none', nopad: 'none',
+  zero: 'zero', zeros: 'zero', zeropadding: 'zero', nullpadding: 'zero',
+  ansix923: 'ansix923', x923: 'ansix923', ansix923padding: 'ansix923',
+  iso10126: 'iso10126', iso10126padding: 'iso10126',
+  iso7816: 'iso7816', iso78164: 'iso7816', iso97971: 'iso7816', iso7816padding: 'iso7816', iso97971padding: 'iso7816',
+};
+
+/** Canonical padding name for a library spelling ("PKCS5Padding", "Iso97971", "ansi-x923", ...), or null. */
+export function normalizePadding(name) {
+  if (name == null || name === '') return 'pkcs7';
+  return PADDING_ALIASES[String(name).toLowerCase().replace(/[\s_#\-]/g, '')] || null;
 }
 
-function unpad(buf, padding) {
-  if (padding !== 'zero') return buf;
-  let end = buf.length;
-  while (end > 0 && buf[end - 1] === 0) end--;
-  return buf.subarray(0, end);
+function pad(buf, padding, block) {
+  if (padding === 'none' || padding === 'pkcs7' || block <= 1) return buf;
+  if (padding === 'zero') {
+    return Buffer.concat([buf, Buffer.alloc((block - (buf.length % block)) % block)]);
+  }
+  if (padding === 'iso7816') {
+    const n = block - (buf.length % block); // 1..block, room for the 0x80
+    const tail = Buffer.alloc(n);
+    tail[0] = 0x80;
+    return Buffer.concat([buf, tail]);
+  }
+  const n = block - (buf.length % block); // ansix923 / iso10126: 1..block
+  const tail = padding === 'iso10126' ? crypto.randomBytes(n) : Buffer.alloc(n);
+  tail[n - 1] = n;
+  return Buffer.concat([buf, tail]);
+}
+
+function unpad(buf, padding, block) {
+  if (padding === 'none' || padding === 'pkcs7' || block <= 1) return buf;
+  if (padding === 'zero') {
+    let end = buf.length;
+    while (end > 0 && buf[end - 1] === 0) end--;
+    return buf.subarray(0, end);
+  }
+  if (padding === 'iso7816') {
+    let end = buf.length;
+    while (end > 0 && buf[end - 1] === 0) end--;
+    if (end === 0 || buf[end - 1] !== 0x80 || buf.length - end >= block) throw new Error('bad decrypt (ISO 7816-4 padding)');
+    return buf.subarray(0, end - 1);
+  }
+  const n = buf.length ? buf[buf.length - 1] : 0;
+  if (n < 1 || n > block || n > buf.length) throw new Error(`bad decrypt (${padding === 'ansix923' ? 'ANSI X9.23' : 'ISO 10126'} padding)`);
+  if (padding === 'ansix923' && !buf.subarray(buf.length - n, buf.length - 1).every((b) => b === 0)) {
+    throw new Error('bad decrypt (ANSI X9.23 padding)');
+  }
+  return buf.subarray(0, buf.length - n);
+}
+
+/** Cipher block size in bytes (1 = stream / CTR / CFB / OFB / AEAD: never padded). */
+function blockSizeOf(alg, seed) {
+  if (seed) return alg === 'seed-cbc' || alg === 'seed-ecb' ? 16 : 1;
+  const info = crypto.getCipherInfo(alg);
+  return info && info.blockSize ? info.blockSize : 1;
 }
 
 /**
  * Build a symmetric cipher.
  * spec: { alg, iv?: {value, encoding} | {from:"prefix", length} | {from:"field", in, path|name, encoding?, length?},
- *         padding?: pkcs7|none|zero,
+ *         padding?: pkcs7|none|zero|ansix923|iso10126|iso7816 (aliases such as pkcs5 / Iso97971 accepted),
  *         tag?: {length}, aad?: {value, encoding}, inEncoding?, outEncoding? }
  * keyBytes: Buffer
  */
@@ -39,8 +90,9 @@ export function symmetricCipher(spec, keyBytes) {
   // share the same Node API (getAuthTag/setAuthTag, authTagLength, 12-byte nonce, no padding).
   const isAead = alg.endsWith('-gcm') || alg === 'chacha20-poly1305';
   const isEcb = alg.endsWith('-ecb');
-  const padding = spec.padding || 'pkcs7';
-  if (!['pkcs7', 'none', 'zero'].includes(padding)) throw new Error(`unknown padding "${padding}"`);
+  const padding = normalizePadding(spec.padding);
+  if (!padding) throw new Error(`unknown padding "${spec.padding}" (use one of ${PADDINGS.join(', ')})`);
+  const block = isAead ? 1 : blockSizeOf(alg, seed);
   const inEnc = spec.inEncoding || 'utf8';
   const outEnc = spec.outEncoding || 'base64';
   const tagLen = spec.tag?.length ?? 16;
@@ -75,7 +127,7 @@ export function symmetricCipher(spec, keyBytes) {
       const c = createC(alg, keyBytes, isEcb ? null : iv, isAead ? { authTagLength: tagLen } : undefined);
       c.setAutoPadding(usePadding);
       if (aad) c.setAAD(aad);
-      const body = Buffer.concat([c.update(pad(toBytes(plain, inEnc), isAead ? 'none' : padding)), c.final()]);
+      const body = Buffer.concat([c.update(pad(toBytes(plain, inEnc), padding, block)), c.final()]);
       const parts = [ivPrefix ? iv : null, body, isAead ? c.getAuthTag() : null].filter(Boolean);
       return fromBytes(Buffer.concat(parts), outEnc);
     },
@@ -94,7 +146,7 @@ export function symmetricCipher(spec, keyBytes) {
         raw = raw.subarray(0, raw.length - tagLen);
       }
       const out = Buffer.concat([d.update(raw), d.final()]);
-      return fromBytes(unpad(out, isAead ? 'none' : padding), inEnc);
+      return fromBytes(unpad(out, padding, block), inEnc);
     },
   };
 }

@@ -347,6 +347,29 @@ test('apply in:form encrypts a urlencoded body field and round-trips', () => {
   cleanup();
 });
 
+test('query/form ciphertext sent with a literal + (string-concatenated base64) still decrypts', () => {
+  for (const where of ['query', 'form']) {
+    const { eng, cleanup } = roundTripConfig({ request: [{ in: where, name: 'd', cipher: 'c1' }], response: [] });
+    // Find a plaintext whose base64 ciphertext contains '+'.
+    let raw;
+    for (let i = 0; i < 200 && !raw; i++) {
+      const enc = eng.handle({ op: 'encryptRequest', host: 'api.test', port: 443,
+        request: { headers: [], body: where === 'form' ? `d=v${i}` : '', path: where === 'query' ? `/p?d=v${i}` : '/p' } });
+      const sent = where === 'form' ? enc.request.body : enc.request.path.split('?')[1];
+      const ct = new URLSearchParams(sent).get('d');
+      if (ct.includes('+')) raw = { ct, plain: `v${i}` };
+    }
+    assert.ok(raw, 'no ciphertext with + in 200 tries');
+    const lit = `d=${raw.ct}`; // '+' unencoded, as a page doing '?d=' + ct sends it
+    const dec = eng.handle({ op: 'decryptRequest', host: 'api.test', port: 443,
+      request: { headers: [], body: where === 'form' ? lit : '', path: where === 'query' ? `/p?${lit}` : '/p' } });
+    assert.ok(dec.applied[0].ok, JSON.stringify(dec.applied));
+    const out = where === 'form' ? dec.request.body : dec.request.path.split('?')[1];
+    assert.equal(new URLSearchParams(out).get('d'), raw.plain, where);
+    cleanup();
+  }
+});
+
 test('apply in:json with [*] and ..key encrypts every match and round-trips', () => {
   for (const jpath of ['$.items[*]', '$..token']) {
     const { eng, cleanup } = roundTripConfig({ request: [{ in: 'json', path: jpath, cipher: 'c1' }], response: [] });

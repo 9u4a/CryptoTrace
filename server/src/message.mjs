@@ -28,6 +28,19 @@ function queryGet(qs, name) {
   return undefined;
 }
 
+// A ciphertext field read raw: '+' stays '+'. Pages that build the query by string concatenation send base64
+// with a literal '+', which form decoding would turn into a space (and the base64 decoder would then drop).
+function queryGetLiteralPlus(qs, name) {
+  for (const pair of qs.split('&')) {
+    const eq = pair.indexOf('=');
+    if (eq > 0 && decodeURIComponent(pair.slice(0, eq)) === name) {
+      const raw = pair.slice(eq + 1);
+      try { return decodeURIComponent(raw); } catch { return raw; }
+    }
+  }
+  return undefined;
+}
+
 function querySet(qs, name, value) {
   return qs
     .split('&')
@@ -185,11 +198,12 @@ export function transform(profile, rules, msg, direction, integrity = [], reques
         if (i < 0) continue;
         headers[i][1] = run(cipher, headers[i][1]);
       } else if (r.in === 'query') {
-        const v = queryGet(qs, r.name);
+        const v = direction === 'decrypt' ? queryGetLiteralPlus(qs, r.name) : queryGet(qs, r.name);
         if (v === undefined) continue;
         qs = querySet(qs, r.name, run(cipher, v));
       } else if (r.in === 'form') {
-        const v = queryGet(body, r.name); // x-www-form-urlencoded body: same shape as a query string
+        // x-www-form-urlencoded body: same shape as a query string
+        const v = direction === 'decrypt' ? queryGetLiteralPlus(body, r.name) : queryGet(body, r.name);
         if (v === undefined) continue;
         body = querySet(body, r.name, run(cipher, v));
       } else if (r.in === 'cookie') {
