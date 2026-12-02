@@ -172,3 +172,79 @@ test('RSA/ECDSA signatures are not turned into hmac rules', () => {
   correlate(t, [rec, t]);
   assert.equal(buildConfig([rec, t]).integrity.length, 0);
 });
+
+// ---- 0.10.0: a signed timestamp / nonce in a field of its own is regenerated per request ----
+function fieldCase(fields, inputOf) {
+  const recs = [];
+  for (const f of fields) {
+    const input = inputOf(f);
+    const sig = hmacHex(input);
+    const rec = { lib: 'cryptojs', op: 'hmac', alg: { name: 'SHA256' }, key: { encoding: 'cryptojs', value: KEY },
+      input: { encoding: 'utf8', value: input }, output: { encoding: 'hex', value: sig } };
+    const t = { lib: 'transport', op: 'fetch', url: 'https://shop.test/api/pay',
+      headers: [['X-Sign', sig], ...Object.entries(f)], body: { kind: 'text', sample: BODY } };
+    recs.push(rec, t);
+    correlate(t, recs);
+  }
+  const cfg = buildConfig(recs);
+  cfg.scope = [{ host: 'shop.test', pathRegex: '.*' }];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-sig-'));
+  const file = path.join(dir, 'c.json');
+  fs.writeFileSync(file, JSON.stringify(cfg));
+  const eng = createEngine();
+  const loaded = eng.handle({ op: 'load', files: [file] }).results[0];
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.equal(loaded.error, undefined, JSON.stringify(loaded));
+  const old = Object.entries(fields[0]);
+  const res = eng.handle({ op: 'encryptRequest', host: 'shop.test', port: 443, request: { headers: [['X-Sign', 'old'], ...old], body: BODY, path: '/api/pay' } });
+  assert.ok(res.applied.every((a) => a.ok), JSON.stringify(res.applied));
+  const h = Object.fromEntries(res.request.headers);
+  return { cfg, h };
+}
+
+test('a signed X-Ts header (ms) gets a timestamp rule before the hmac', () => {
+  const now = Date.now();
+  const { cfg, h } = fieldCase([{ 'X-Ts': String(now - 60000) }], (f) => BODY + '|' + f['X-Ts']);
+  const ts = cfg.integrity.find((r) => r.type === 'timestamp');
+  assert.deepEqual(JSON.parse(JSON.stringify(ts)), { type: 'timestamp', format: 'ms', target: { in: 'header', name: 'X-Ts' } });
+  assert.ok(cfg.integrity.indexOf(ts) < cfg.integrity.findIndex((r) => r.type === 'hmac'));
+  assert.ok(Number(h['X-Ts']) >= now, 'fresh timestamp');
+  assert.equal(h['X-Sign'], hmacHex(BODY + '|' + h['X-Ts']));
+});
+
+test('a signed nonce that differs per request gets a nonce rule of the same shape', () => {
+  const n1 = crypto.randomBytes(16).toString('hex'), n2 = crypto.randomBytes(16).toString('hex');
+  const { cfg, h } = fieldCase([{ 'X-Nonce': n1 }, { 'X-Nonce': n2 }], (f) => f['X-Nonce'] + ':' + BODY);
+  const nonce = cfg.integrity.find((r) => r.type === 'nonce');
+  assert.deepEqual(JSON.parse(JSON.stringify(nonce)), { type: 'nonce', bytes: 16, encoding: 'hex', target: { in: 'header', name: 'X-Nonce' } });
+  assert.match(h['X-Nonce'], /^[0-9a-f]{32}$/);
+  assert.notEqual(h['X-Nonce'], n1);
+  assert.equal(h['X-Sign'], hmacHex(h['X-Nonce'] + ':' + BODY));
+});
+
+test('a UUID request id seen once is a nonce by its name; a fixed client id is not', () => {
+  const id = crypto.randomUUID();
+  const { cfg, h } = fieldCase([{ 'X-Request-Id': id, 'X-Client': 'web-app-01' }], (f) => f['X-Request-Id'] + f['X-Client'] + BODY);
+  const nonce = cfg.integrity.filter((r) => r.type === 'nonce');
+  assert.equal(nonce.length, 1);
+  assert.equal(nonce[0].encoding, 'uuid');
+  assert.match(h['X-Request-Id'], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(h['X-Client'], 'web-app-01');
+});
+
+test('a signed field that carries ciphertext is never treated as a nonce', () => {
+  const recs = [];
+  for (const ct of ['U2FsdGVkX19hYmNkZWZnaGlqa2xtbm9wcXJzdHV2', 'U2FsdGVkX19xd2VydHl1aW9wYXNkZmdoamtsenhj']) { // leakcheck:allow
+    const enc = { lib: 'cryptojs', op: 'encrypt', alg: { name: 'AES' }, padding: 'Pkcs7', key: { encoding: 'cryptojs', value: '00'.repeat(16) },
+      iv: { encoding: 'cryptojs', value: '11'.repeat(16) }, input: { encoding: 'utf8', value: 'p' }, output: { encoding: 'base64', value: ct } };
+    const mac = { lib: 'cryptojs', op: 'hmac', alg: { name: 'SHA256' }, key: { encoding: 'cryptojs', value: KEY },
+      input: { encoding: 'utf8', value: ct }, output: { encoding: 'hex', value: hmacHex(ct) } };
+    const t = { lib: 'transport', op: 'fetch', url: 'https://shop.test/api/pay', headers: [['X-Sign', hmacHex(ct)]],
+      body: { kind: 'json', fields: [{ path: '$.data', value: ct }], raw: JSON.stringify({ data: ct }) } };
+    recs.push(enc, mac, t);
+    correlate(t, recs);
+  }
+  const cfg = buildConfig(recs);
+  assert.deepEqual(JSON.parse(JSON.stringify(cfg.integrity.map((r) => r.type))), ['hmac']);
+  assert.equal(cfg.integrity[0].input, '{json:$.data}');
+});

@@ -46,7 +46,8 @@ export function computeRule(rule, ctx) {
       return state.ts;
     }
     case 'nonce': {
-      state.nonce = fromBytes(crypto.randomBytes(rule.bytes || 16), rule.encoding || 'hex');
+      // encoding "uuid": a random (v4) UUID instead of encoded bytes
+      state.nonce = rule.encoding === 'uuid' ? crypto.randomUUID() : fromBytes(crypto.randomBytes(rule.bytes || 16), rule.encoding || 'hex');
       return state.nonce;
     }
     case 'hash': {

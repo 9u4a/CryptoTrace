@@ -37,6 +37,8 @@ const seedDec = (key, iv, data) => Buffer.from(SEED.SEED_CBC_Decrypt(Buffer.from
 const b64 = (s) => Buffer.from(String(s), 'base64');
 const rsaPkcs1 = (ctx, buf) => crypto.privateDecrypt({ key: ctx.rsa, padding: crypto.constants.RSA_PKCS1_PADDING }, buf).toString('utf8');
 const post = (id) => `/cov/${id}/api`;
+// Replay protection for hmac-fresh: the target remembers nonces and the newest timestamp it accepted.
+const fresh = { seen: new Set(), lastTs: 0 };
 
 export const CASES = [
   // ---------------- L1: library APIs ----------------
@@ -523,6 +525,31 @@ export const CASES = [
       const data = req.json().data;
       if (req.headers['x-sign'] !== crypto.createHmac('sha256', 'cov-fgh-mac-secret').update(data).digest('hex')) throw new Error('bad signature');
       return aes('aes-128-cbc', Buffer.from('cov-fgh-key-0016'), Buffer.from('cov-fgh-iv--0016'), b64(data));
+    },
+  },
+  {
+    id: 'hmac-fresh', group: 'integrity', title: 'X-Sign = HmacSHA256(data|X-Ts|X-Nonce); target rejects a reused nonce or a timestamp that is not newer', expect: 'auto',
+    libs: ['/vendor/crypto-js-4.2.0.js'],
+    client() {
+      const K = CryptoJS.enc.Utf8.parse('cov-hfr-key-0016');
+      const IV = CryptoJS.enc.Utf8.parse('cov-hfr-iv--0016');
+      window.__run = async (plain) => {
+        const data = CryptoJS.AES.encrypt(plain, K, { iv: IV }).toString();
+        const ts = String(Date.now());
+        const nonce = CryptoJS.lib.WordArray.random(16).toString();
+        const sign = CryptoJS.HmacSHA256(data + '|' + ts + '|' + nonce, 'cov-hfr-secret').toString();
+        await fetch('/cov/hmac-fresh/api', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Ts': ts, 'X-Nonce': nonce, 'X-Sign': sign }, body: JSON.stringify({ data }) });
+      };
+    },
+    decrypt: (req) => {
+      const data = req.json().data, ts = req.headers['x-ts'], nonce = req.headers['x-nonce'];
+      const want = crypto.createHmac('sha256', 'cov-hfr-secret').update(data + '|' + ts + '|' + nonce).digest('hex');
+      if (req.headers['x-sign'] !== want) throw new Error('bad signature');
+      if (fresh.seen.has(nonce)) throw new Error('nonce reused');
+      if (!(Number(ts) > fresh.lastTs)) throw new Error('timestamp not newer than the last request');
+      fresh.seen.add(nonce);
+      fresh.lastTs = Number(ts);
+      return aes('aes-128-cbc', Buffer.from('cov-hfr-key-0016'), Buffer.from('cov-hfr-iv--0016'), b64(data));
     },
   },
   {

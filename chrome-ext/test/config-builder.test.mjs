@@ -604,9 +604,12 @@ test('HMAC input template is inferred from the request that carried the signatur
   const transport = { lib: 'transport', op: 'fetch', url: '/api', headers: [['X-Sign', sig], ['X-Sign2', sig2], ['X-Ts', ts]],
     body: { kind: 'json', fields: [{ path: '$.data', value: ct }] } };
   const cfg = buildConfig([hmac(ct, sig, 'X-Sign'), hmac(ct + '|' + ts, sig2, 'X-Sign2'), transport]);
-  assert.equal(cfg.integrity[0].input, '{json:$.data}');
-  assert.equal(cfg.integrity[1].input, '{json:$.data}|{header:X-Ts}');
-  assert.doesNotMatch(cfg.integrity[0]._note, /DRAFT/);
+  const at = (name) => cfg.integrity.find((r) => r.target && r.target.name === name);
+  assert.equal(at('X-Sign').input, '{json:$.data}');
+  assert.equal(at('X-Sign2').input, '{json:$.data}|{header:X-Ts}');
+  assert.equal(at('X-Ts').type, 'timestamp'); // the signed X-Ts is regenerated before X-Sign2 signs it
+  assert.ok(cfg.integrity.indexOf(at('X-Ts')) < cfg.integrity.indexOf(at('X-Sign2')));
+  assert.doesNotMatch(at('X-Sign')._note, /DRAFT/);
 });
 
 test('the same location at two endpoints with different keys -> two ciphers, each rule pinned to its endpoint', () => {

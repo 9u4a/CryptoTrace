@@ -508,6 +508,50 @@
       for (const [name, value] of t.query || []) out.push({ tok: tokenOf({ in: 'query', name }), value });
       return out;
     };
+    // A signed field that must be fresh on every request: a timestamp (by value: 10/13 digits or ISO-8601 in
+    // 2001..2100) or a nonce (hex/base64/UUID that differs between captures, or one capture under a nonce-like
+    // name). Returns the timestamp/nonce rules that write those fields, to run before the signature rule.
+    // every ciphertext an encrypt call returned
+    const producedValues = new Set(records.filter((x) => x.op === 'encrypt' && x.output && x.output.value != null).map((x) => String(x.output.value)));
+    const NONCE_NAME = /nonce|rand|uuid|guid|request-?id|req-?id|trace-?id|txn?-?id|unique/i;
+    function freshFields(tpl, r) {
+      const out = [];
+      const at = r.apply && r.apply.at;
+      const pathOfUrl = (u) => { try { return new URL(u, 'http://x').pathname; } catch (_) { return ''; } };
+      for (const m of String(tpl).matchAll(/\{(header|query|form|json):([^}]+)\}/g)) {
+        const tok = m[0];
+        const values = [];
+        for (const t of records) {
+          if (t.lib !== 'transport' || t.op === 'response' || (at && pathOfUrl(t.url) !== at)) continue;
+          const s = slotsOfT(t).find((x) => x.tok === tok);
+          if (s && typeof s.value === 'string') values.push(s.value);
+        }
+        if (!values.length) continue;
+        const target = m[1] === 'json' ? { in: 'json', path: m[2] } : { in: m[1], name: m[2] };
+        // A field that carries ciphertext (or a cipher's IV) changes per request too, but it is not a nonce: skip the
+        // config's own cipher locations and any value an encrypt call produced. (A traced helper such as a random
+        // generator's toString is placed by correlate too, but it never becomes a cipher location.)
+        const sameLoc = (x) => x && x.in === target.in && (target.in === 'json' ? x.path === target.path : x.name === target.name);
+        if (cfg.apply.request.some(sameLoc) || Object.values(cfg.ciphers).some((c) => c && c.iv && c.iv.from === 'field' && sameLoc(c.iv))) continue;
+        if (values.some((v) => producedValues.has(v))) continue;
+        const all = (re) => values.every((v) => re.test(v));
+        const inRange = (ms) => ms > 978307200000 && ms < 4102444800000; // 2001-01-01 .. 2100-01-01
+        if (all(/^\d{13}$/) && values.every((v) => inRange(Number(v)))) { out.push({ type: 'timestamp', format: 'ms', target }); continue; }
+        if (all(/^\d{10}$/) && values.every((v) => inRange(Number(v) * 1000))) { out.push({ type: 'timestamp', format: 's', target }); continue; }
+        if (all(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/)) { out.push({ type: 'timestamp', format: 'iso', target }); continue; }
+        const distinct = new Set(values).size === values.length && values.length >= 2;
+        if (!distinct && !NONCE_NAME.test(m[2])) continue;
+        const len = values[0].length;
+        if (!values.every((v) => v.length === len)) continue;
+        if (all(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)) out.push({ type: 'nonce', encoding: 'uuid', target });
+        else if (all(/^[0-9a-fA-F]+$/) && len % 2 === 0 && len >= 8) out.push({ type: 'nonce', bytes: len / 2, encoding: 'hex', target });
+        else if (all(/^[A-Za-z0-9+/]+={0,2}$/) && len % 4 === 0 && len >= 8) {
+          const pad = (values[0].match(/=+$/) || [''])[0].length;
+          out.push({ type: 'nonce', bytes: (len / 4) * 3 - pad, encoding: 'base64', target });
+        } else if (all(/^[A-Za-z0-9_-]+$/) && len >= 11) out.push({ type: 'nonce', bytes: Math.floor((len * 3) / 4), encoding: 'base64url', target });
+      }
+      return out;
+    }
     function inferTemplate(r, extra = []) {
       const input = String((r.input && r.input.value) || '');
       const sig = String((r.output && r.output.value) || '');
@@ -581,6 +625,11 @@
       if (tpl) {
         rule.input = tpl;
         notes.push('input inferred from the captured call (signed value found in the same request)');
+        for (const f of freshFields(tpl, r)) {
+          if (cfg.integrity.some((x) => JSON.stringify(x.target) === JSON.stringify(f.target))) continue;
+          cfg.integrity.push(f); // runs before this rule, which then signs the new value
+          notes.push(`${f.target.name || f.target.path} is regenerated per request (${f.type}${f.format ? ' ' + f.format : ''})`);
+        }
       } else {
         notes.push('DRAFT: set "input" to the real template. Captured input was: ' + JSON.stringify(String((r.input && r.input.value) || '').slice(0, 120)));
       }
