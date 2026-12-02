@@ -575,6 +575,15 @@ el('burpSave').onclick = async () => {
   if (r.ok) el('burpBar').hidden = true;
 };
 
+// A pasted token / changed port counts at once: Send to Burp and the oracle must not wait for "Save & test".
+const keepBurpFields = () => {
+  burp.port = Number(el('burpPort').value) || CryptoTraceBridge.DEFAULT_PORT;
+  burp.token = el('burpToken').value.trim();
+  chrome.storage.local.set({ burpPort: burp.port, burpToken: burp.token });
+};
+el('burpToken').addEventListener('input', keepBurpFields);
+el('burpPort').addEventListener('input', keepBurpFields);
+
 el('autoSend').onchange = () => {
   burp.autoSend = el('autoSend').checked;
   chrome.storage.local.set({ autoSend: burp.autoSend });
