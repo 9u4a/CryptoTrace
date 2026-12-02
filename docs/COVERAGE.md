@@ -4,7 +4,7 @@ Measured by `node scripts/coverage.mjs` against the self-made coverage lab (`sam
 Each case runs the panel pipeline in headless Chrome; "got" is what actually happened to the request the target received
 (decrypted in Burp's view, edited, re-encrypted, accepted by the target).
 
-ok 35 · better 0 · GAP 0 · ERROR 0 (of 35)
+ok 38 · better 0 · GAP 0 · ERROR 0 (of 38)
 
 Levels: auto > trace > encrypt-only > skip > locate > scan-only > none.
 
@@ -40,6 +40,9 @@ Levels: auto > trace > encrypt-only > skip > locate > scan-only > none.
 | hmac-ts | integrity | X-Sign = HmacSHA256(data + "|" + X-Ts) with a timestamp header | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish |
 | hmac-prefix | integrity | X-Signature = "sha256=" + HmacSHA256(body) (prefixed signature header) | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish |
 | hmac-versioned | integrity | X-Signature = "t=<unix s>,v1=" + HmacSHA256(t + "." + body), timestamp checked (5 min) | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish |
+| wc-hmac-header | integrity | X-Mac = base64(WebCrypto HMAC-SHA-256(body)), key imported once | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish |
+| forge-hmac | integrity | forge AES-CBC field + X-Sign = hex(forge HMAC-SHA-256(field)) | auto | auto | ok | scan: SHA-1/DES/SHA-256 |
+| hmac-fresh | integrity | X-Sign = HmacSHA256(data|X-Ts|X-Nonce); target rejects a reused nonce or a timestamp that is not newer | auto | auto | ok | traced: Object.stringify / WordArray.init.toString / window.__run<br>scan: SHA-1/SHA-256/Blowfish |
 | multi-field | transport | Two fields in one request, different keys and libraries (CryptoJS CBC + aes-js CTR) | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish/AES |
 | cookie-token | transport | Ciphertext set with document.cookie and sent as a cookie | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish |
 | worker-seed | no-api | SEED inside a Web Worker that also sends the request (no hookable API) | trace | trace | ok | traced: sealInWorker / self.onmessage<br>identified: seed-cbc/pkcs7<br>scan: SEED |
