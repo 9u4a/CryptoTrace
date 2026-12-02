@@ -135,3 +135,11 @@ test('AES-CTR records its counter block as the IV', async () => {
   await subtle().encrypt({ name: 'AES-CTR', counter, length: 64 }, k, new TextEncoder().encode('ctr'));
   assert.equal(last('encrypt').iv.value, b64(counter));
 });
+
+test('HMAC sign records the key hash', async () => {
+  const k = await subtle().importKey('raw', new TextEncoder().encode('wc-hmac-key'), { name: 'HMAC', hash: 'SHA-384' }, false, ['sign']);
+  await subtle().sign('HMAC', k, new TextEncoder().encode('msg'));
+  const rec = last('sign');
+  assert.equal(rec.keyAlg && rec.keyAlg.hash, 'SHA-384');
+  assert.equal(rec.key.value, b64(new TextEncoder().encode('wc-hmac-key')));
+});

@@ -233,6 +233,8 @@
             iv: alg && (alg.iv || alg.counter) ? enc(alg.iv || alg.counter) : null, // AES-CTR's counter block = the OpenSSL CTR IV
             key: await infoOf(key), // a key we never saw created (e.g. from IndexedDB) is read now if extractable
             keySource: (keyInfo.get(key) || {}).source || null, // generateKey = random per use, not a fixed key
+            // the key's own algorithm: an HMAC key carries its hash ("HMAC" alone in the call says nothing)
+            keyAlg: key && key.algorithm ? { name: key.algorithm.name || null, hash: (key.algorithm.hash && key.algorithm.hash.name) || null } : null,
             input: enc(data),
             output: op === 'verify' ? { encoding: 'bool', value: String(out) } : enc(out),
             site: where,
@@ -378,6 +380,38 @@
     });
     wrapFactory('createCipher', 'encrypt');
     wrapFactory('createDecipher', 'decrypt');
+    // forge.hmac.create(): start(md, key) / update(bytes[, 'utf8']) / digest(). One object can be reused for
+    // thousands of digests (forge.pbkdf2): only the first few of each object are recorded.
+    if (F.hmac && typeof F.hmac.create === 'function') {
+      wrap(F.hmac, 'create', (orig) => function () {
+        const h = orig.apply(this, arguments);
+        try {
+          let md = null, key = null, chunks = [], sent = 0;
+          const oStart = h.start, oUpdate = h.update, oDigest = h.digest;
+          h.start = function (m, k) {
+            if (m != null) md = typeof m === 'string' ? m : m.algorithm || md;
+            if (k != null) key = forgeBytes(k);
+            chunks = [];
+            return oStart.apply(this, arguments);
+          };
+          h.update = function (b, encoding) {
+            try { chunks.push(encoding === 'utf8' && F.util ? F.util.encodeUtf8(String(b)) : forgeBytes(b)); } catch (_) {}
+            return oUpdate.apply(this, arguments);
+          };
+          h.digest = function () {
+            const r = oDigest.apply(this, arguments);
+            if (sent++ < 3) {
+              try {
+                send({ lib: 'forge', op: 'hmac', alg: { name: String(md || 'sha1') }, key: binB64(key || ''),
+                  input: binB64(chunks.join('')), output: binB64(r && typeof r.copy === 'function' ? r.copy().bytes() : forgeBytes(r)), site: site() });
+              } catch (_) {}
+            }
+            return r;
+          };
+        } catch (_) { /* leave the HMAC usable even if wrapping fails */ }
+        return h;
+      });
+    }
   };
 
   // jsbn (Tom Wu's rsa.js): `new RSAKey(); setPublic(nHex, eHex); encrypt(text)` -> PKCS#1 v1.5 hex.
@@ -501,6 +535,31 @@
     });
     factory('createCipheriv', 'encrypt');
     factory('createDecipheriv', 'decrypt');
+    // createHmac(alg, key) / createHash(alg): update(data[, enc])... then digest([enc]) -> one record.
+    const digester = (fnName, op) => {
+      if (typeof X[fnName] !== 'function') return;
+      wrap(X, fnName, (orig) => function (algorithm, key) {
+        const where = site();
+        const h = orig.apply(this, arguments);
+        try {
+          const ins = [];
+          const oUpdate = h.update, oDigest = h.digest;
+          h.update = function (data, inEnc) { const p = piece(data, inEnc); if (p) ins.push(p); return oUpdate.apply(this, arguments); };
+          h.digest = function (outEnc) {
+            const r = oDigest.apply(this, arguments);
+            try {
+              send({ lib: 'nodecrypto', op, alg: { name: String(algorithm).toLowerCase() },
+                key: op === 'hmac' ? bytesEnc(key) || (typeof key === 'string' ? { encoding: 'utf8', value: key } : null) : null,
+                input: chunkJoin(ins), output: chunkJoin([piece(r, outEnc)].filter(Boolean)), site: where });
+            } catch (_) {}
+            return r;
+          };
+        } catch (_) { /* leave the hash usable even if wrapping fails */ }
+        return h;
+      });
+    };
+    digester('createHmac', 'hmac');
+    digester('createHash', 'hash');
   };
 
   // Object-exporting crypto libraries. To add one: write an installer above and append

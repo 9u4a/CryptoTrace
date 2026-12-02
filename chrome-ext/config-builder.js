@@ -473,7 +473,9 @@
     function sigShape(r) {
       const a = r.apply || {};
       const tok = a.token || String((r.output && r.output.value) || '');
-      let outEncoding = a.encoding === 'base64' || a.encoding === 'base64url' ? a.encoding : 'hex';
+      // as sent: a re-encoding found by correlate, else the encoding the hook recorded
+      const sentEnc = a.encoding || (r.output && r.output.encoding);
+      let outEncoding = sentEnc === 'base64' || sentEnc === 'base64url' ? sentEnc : 'hex';
       if (outEncoding === 'hex' && /[A-F]/.test(tok) && !/[a-f]/.test(tok)) outEncoding = 'hex-upper';
       const out = { outEncoding, format: null, extra: [], ts: null, note: null };
       if (!a.sent || !a.token || a.sent === a.token || !a.sent.includes(a.token)) return out;
@@ -532,8 +534,39 @@
       }
       return null;
     }
-    for (const r of records) {
-      if ((r.op !== 'hash' && r.op !== 'hmac') || !r.apply) continue;
+    // One shape for every hash/HMAC capture: CryptoJS, WebCrypto (sign with an HMAC key, digest), Node crypto
+    // (createHmac/createHash) and forge (hmac). Input as text (the server signs text), key with its encoding.
+    // Asymmetric signatures (RSA/ECDSA/Ed25519) are not HMAC and are left out.
+    function digestCall(r) {
+      if (!r || !r.output || r.output.value == null) return null;
+      let op = null, alg = r.alg, key = null;
+      if (r.lib === 'webcrypto') {
+        const name = String((r.alg && r.alg.name) || (r.keyAlg && r.keyAlg.name) || '').toUpperCase();
+        if (r.op === 'digest') op = 'hash';
+        else if (r.op === 'sign' && name === 'HMAC') {
+          op = 'hmac';
+          const h = (r.keyAlg && r.keyAlg.hash) || (r.alg && r.alg.hash && (r.alg.hash.name || r.alg.hash)) || 'SHA-256';
+          alg = { name: String(h) };
+          key = r.key;
+        }
+      } else if (r.op === 'hash' || r.op === 'hmac') {
+        op = r.op;
+        if (op === 'hmac' && r.key && r.key.value != null) {
+          const v = String(r.key.value);
+          // CryptoJS hands a string key or a WordArray (hex): a hex-looking string is a guess, checked by the selftest
+          key = r.lib === 'cryptojs' || r.key.encoding === 'cryptojs'
+            ? { value: v, encoding: /^[0-9a-fA-F]+$/.test(v) && v.length % 2 === 0 ? 'hex' : 'utf8' }
+            : { value: v, encoding: r.key.encoding || 'utf8' };
+        }
+      }
+      if (!op || (op === 'hmac' && (!key || key.value == null))) return null;
+      const text = asText(r.input);
+      if (text == null) return null;
+      return { ...r, op, alg, key, input: { encoding: 'utf8', value: text } };
+    }
+    for (const raw of records) {
+      const r = raw && raw.apply ? digestCall(raw) : null;
+      if (!r) continue;
       const target = r.apply.in === 'json' ? { in: 'json', path: r.apply.path }
         : r.apply.in === 'header' ? { in: 'header', name: r.apply.name }
         : r.apply.in === 'query' ? { in: 'query', name: r.apply.name }
@@ -542,10 +575,7 @@
       const shape = sigShape(r);
       const rule = { type: r.op === 'hmac' ? 'hmac' : 'hash', alg: normAlg(r.alg), input: '{body}', outEncoding: shape.outEncoding, target };
       if (shape.format) rule.format = shape.format;
-      if (r.op === 'hmac' && r.key && r.key.value != null) {
-        const v = String(r.key.value);
-        rule.key = keyNameFor({ source: 'static', value: v, encoding: /^[0-9a-fA-F]+$/.test(v) && v.length % 2 === 0 ? 'hex' : 'utf8' });
-      }
+      if (r.op === 'hmac') rule.key = keyNameFor({ source: 'static', value: String(r.key.value), encoding: r.key.encoding });
       const tpl = inferTemplate(r, shape.extra);
       const notes = [];
       if (tpl) {

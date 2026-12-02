@@ -260,3 +260,44 @@ test('webpack 5: a chunk loaded AFTER the runtime is hooked (push.bind catches t
   assert.deepEqual([1, 2].concat([3]), [1, 2, 3]);
   const a = []; a.push(1, 2); assert.deepEqual(a, [1, 2], 'ordinary push untouched');
 });
+
+test('forge HMAC is captured once per digest, with md, key and input', () => {
+  const F = globalThis.forge;
+  const h = F.hmac.create();
+  h.start('sha256', 'forge-hmac-key');
+  h.update('signed text');
+  const hex = h.digest().toHex();
+  assert.equal(hex, crypto.createHmac('sha256', 'forge-hmac-key').update('signed text').digest('hex'), 'output unchanged');
+  const rec = last('forge', 'hmac');
+  assert.ok(rec, 'hmac captured');
+  assert.equal(rec.alg.name, 'sha256');
+  assert.equal(rec.key.value, Buffer.from('forge-hmac-key').toString('base64'));
+  assert.equal(rec.input.value, Buffer.from('signed text').toString('base64'));
+  assert.equal(rec.output.value, Buffer.from(hex, 'hex').toString('base64'));
+  // a key-derivation loop on one HMAC object (forge.pbkdf2) records only the first few digests
+  const before = records.filter((r) => r.lib === 'forge' && r.op === 'hmac').length;
+  F.pkcs5.pbkdf2('pw', 'salt-salt', 200, 32, 'sha256');
+  assert.ok(records.filter((r) => r.lib === 'forge' && r.op === 'hmac').length - before <= 3);
+});
+
+test('Node-crypto createHmac / createHash in a bundled module are captured', async () => {
+  globalThis.webpackChunkhmac_app = [];
+  await new Promise((r) => setTimeout(r, 700));
+  const factories = { 7: function (module) { module.exports = { createCipheriv: crypto.createCipheriv, createDecipheriv: crypto.createDecipheriv,
+    createHash: crypto.createHash, createHmac: crypto.createHmac, randomBytes: crypto.randomBytes }; } };
+  globalThis.webpackChunkhmac_app.push([[3], factories]);
+  globalThis.webpackChunkhmac_app.push = function webpackJsonpCallback() {};
+  const module = { exports: {} };
+  factories[7](module, module.exports);
+  const C = module.exports;
+  const sig = C.createHmac('sha256', 'node-hmac-key').update('a=1').update('&b=2').digest('base64');
+  assert.equal(sig, crypto.createHmac('sha256', 'node-hmac-key').update('a=1&b=2').digest('base64'), 'output unchanged');
+  const rec = last('nodecrypto', 'hmac');
+  assert.ok(rec, 'hmac captured');
+  assert.equal(rec.alg.name, 'sha256');
+  assert.deepEqual({ ...rec.key }, { encoding: 'utf8', value: 'node-hmac-key' });
+  assert.deepEqual({ ...rec.input }, { encoding: 'utf8', value: 'a=1&b=2' });
+  assert.deepEqual({ ...rec.output }, { encoding: 'base64', value: sig });
+  const md = C.createHash('md5').update('x').digest('hex');
+  assert.deepEqual({ ...last('nodecrypto', 'hash').output }, { encoding: 'hex', value: md });
+});

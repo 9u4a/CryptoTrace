@@ -483,6 +483,49 @@ export const CASES = [
     },
   },
   {
+    id: 'wc-hmac-header', group: 'integrity', title: 'X-Mac = base64(WebCrypto HMAC-SHA-256(body)), key imported once', expect: 'auto',
+    libs: ['/vendor/crypto-js-4.2.0.js'],
+    client() {
+      const K = CryptoJS.enc.Utf8.parse('cov-wch-key-0016');
+      const IV = CryptoJS.enc.Utf8.parse('cov-wch-iv--0016');
+      const macKey = crypto.subtle.importKey('raw', new TextEncoder().encode('cov-wch-mac-secret'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      window.__run = async (plain) => {
+        const body = JSON.stringify({ data: CryptoJS.AES.encrypt(plain, K, { iv: IV }).toString() });
+        const mac = await crypto.subtle.sign('HMAC', await macKey, new TextEncoder().encode(body));
+        const b64mac = btoa(String.fromCharCode(...new Uint8Array(mac)));
+        await fetch('/cov/wc-hmac-header/api', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mac': b64mac }, body });
+      };
+    },
+    decrypt: (req) => {
+      const want = crypto.createHmac('sha256', 'cov-wch-mac-secret').update(req.body).digest('base64');
+      if (req.headers['x-mac'] !== want) throw new Error('bad mac');
+      return aes('aes-128-cbc', Buffer.from('cov-wch-key-0016'), Buffer.from('cov-wch-iv--0016'), b64(req.json().data));
+    },
+  },
+  {
+    id: 'forge-hmac', group: 'integrity', title: 'forge AES-CBC field + X-Sign = hex(forge HMAC-SHA-256(field))', expect: 'auto',
+    libs: ['/vendor/forge-1.3.1.min.js'],
+    client() {
+      window.__run = async (plain) => {
+        const c = forge.cipher.createCipher('AES-CBC', 'cov-fgh-key-0016');
+        c.start({ iv: 'cov-fgh-iv--0016' });
+        c.update(forge.util.createBuffer(forge.util.encodeUtf8(plain)));
+        c.finish();
+        const data = forge.util.encode64(c.output.getBytes());
+        const h = forge.hmac.create();
+        h.start('sha256', 'cov-fgh-mac-secret');
+        h.update(data);
+        const sign = h.digest().toHex();
+        await fetch('/cov/forge-hmac/api', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Sign': sign }, body: JSON.stringify({ data }) });
+      };
+    },
+    decrypt: (req) => {
+      const data = req.json().data;
+      if (req.headers['x-sign'] !== crypto.createHmac('sha256', 'cov-fgh-mac-secret').update(data).digest('hex')) throw new Error('bad signature');
+      return aes('aes-128-cbc', Buffer.from('cov-fgh-key-0016'), Buffer.from('cov-fgh-iv--0016'), b64(data));
+    },
+  },
+  {
     id: 'multi-field', group: 'transport', title: 'Two fields in one request, different keys and libraries (CryptoJS CBC + aes-js CTR)', expect: 'auto', markers: 2,
     libs: ['/vendor/crypto-js-4.2.0.js', '/vendor/aes-js-3.1.2.js'],
     client() {
