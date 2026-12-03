@@ -112,6 +112,65 @@
     return null;
   }
 
+  // ---- wrapped values: hex / base64 (up to 4 layers) of a JSON document with the ciphertext inside ----
+  // e.g. {"wrapped": base64('{"d":"<ct>","ts":1}')}. Each layer must decode to readable UTF-8 text.
+  const MAX_PEEL = 4;
+  const MAX_WRAPPED = 65536;
+  function utf8Text(bytes) {
+    if (bytes.length > MAX_WRAPPED) return null;
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 4096) bin += String.fromCharCode.apply(null, bytes.slice(i, i + 4096));
+    let s;
+    try { s = decodeURIComponent(escape(bin)); } catch (_) { return null; }
+    return /^[\t\n\r\x20-\x7e\u00a0-\uffff]*$/.test(s) ? s : null;
+  }
+  function peelJson(value) {
+    let s = String(value || '').trim();
+    if (s.length < 16 || s.length > MAX_WRAPPED * 2) return null;
+    const layers = []; // outermost first
+    for (let i = 0; i < MAX_PEEL; i++) {
+      let text = null, layer = null;
+      for (const r of readings(s)) { text = utf8Text(r.bytes); if (text != null) { layer = r.encoding; break; } }
+      if (text == null) return null;
+      layers.push(layer);
+      const t = text.trim();
+      if (t[0] === '{' || t[0] === '[') {
+        try { const j = JSON.parse(t); if (j && typeof j === 'object') return { layers, json: j }; } catch (_) { /* not JSON: peel on */ }
+      }
+      if (t === s || t.length < 16) return null;
+      s = t;
+    }
+    return null;
+  }
+  // String values inside a JSON document, with the same "$.a.b" / "$.a[0]" paths the transport hook uses.
+  function jsonStrings(j) {
+    const out = [];
+    const walk = (v, p, depth) => {
+      if (depth > 8 || out.length > 200) return;
+      if (typeof v === 'string') out.push({ path: p, value: v });
+      else if (v && typeof v === 'object') for (const k of Object.keys(v)) walk(v[k], Array.isArray(v) ? `${p}[${k}]` : `${p}.${k}`, depth + 1);
+    };
+    walk(j, '$', 0);
+    return out;
+  }
+  // The longest candidate placed in one of the wrapped document's fields: {rec, extra, wrap} or null.
+  function placeWrapped(value, candidates, key) {
+    const peeled = peelJson(value);
+    if (!peeled) return null;
+    let found = null;
+    for (const f of jsonStrings(peeled.json)) {
+      for (const r of candidates) {
+        const extra = placeIn(f.value, r, key);
+        if (extra && (!found || r[key].value.length >= found.rec[key].value.length)) {
+          // the server's layer list is innermost first: ["base64","hex"] = hex(base64(json))
+          const encoding = peeled.layers.length === 1 ? peeled.layers[0] : peeled.layers.slice().reverse();
+          found = { rec: r, extra, wrap: { encoding, path: f.path } };
+        }
+      }
+    }
+    return found;
+  }
+
   // The values a transport record carries, each with its location.
   function slotsOf(t) {
     const out = [];
@@ -157,8 +216,13 @@
         const extra = placeIn(slot.value, r, key);
         if (extra && (!best || r[key].value.length >= best[key].value.length)) { best = r; bestExtra = extra; }
       }
-      if (!best) continue;
-      best[prop] = { ...slot.loc, at, ...bestExtra, ...extra, ...(slot.cookieEncoded ? { urlEncoded: true } : {}) };
+      let wrap = null;
+      if (!best) {
+        const w = placeWrapped(slot.value, candidates, key);
+        if (!w) continue;
+        best = w.rec; bestExtra = w.extra; wrap = w.wrap;
+      }
+      best[prop] = { ...slot.loc, at, ...bestExtra, ...extra, ...(slot.cookieEncoded ? { urlEncoded: true } : {}), ...(wrap ? { wrap } : {}) };
       const ivf = ivFieldOf(best, slots, slot);
       if (ivf) best.ivApply = ivf;
     }

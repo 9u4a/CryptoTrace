@@ -1,6 +1,7 @@
 // Built-in ciphers: any OpenSSL block cipher Node exposes (AES/ARIA: cbc, ecb, ctr, gcm, ...) and RSA.
 // A cipher turns a plaintext string into an encoded ciphertext string and back.
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { toBytes, fromBytes } from './encoding.mjs';
 import { SEED_ALGS, createSeedCipher } from './seed.mjs';
 
@@ -66,6 +67,19 @@ function unpad(buf, padding, block) {
   return buf.subarray(0, buf.length - n);
 }
 
+// Compression applied to the plaintext before encryption (pako / CompressionStream on the page):
+// encrypt = cipher(compress(bytes)), decrypt = decompress(decipher(...)). Output is capped (no zip bomb).
+export const COMPRESSIONS = ['gzip', 'deflate', 'deflate-raw'];
+const MAX_INFLATE = 8 * 1024 * 1024;
+export function compressor(kind) {
+  if (kind == null) return { pack: (b) => b, unpack: (b) => b };
+  const opt = { maxOutputLength: MAX_INFLATE };
+  if (kind === 'gzip') return { pack: (b) => zlib.gzipSync(b), unpack: (b) => zlib.gunzipSync(b, opt) };
+  if (kind === 'deflate') return { pack: (b) => zlib.deflateSync(b), unpack: (b) => zlib.inflateSync(b, opt) };
+  if (kind === 'deflate-raw') return { pack: (b) => zlib.deflateRawSync(b), unpack: (b) => zlib.inflateRawSync(b, opt) };
+  throw new Error(`unknown compress "${kind}" (use ${COMPRESSIONS.join(', ')})`);
+}
+
 /** Cipher block size in bytes (1 = stream / CTR / CFB / OFB / AEAD: never padded). */
 function blockSizeOf(alg, seed) {
   if (seed) return alg === 'seed-cbc' || alg === 'seed-ecb' ? 16 : 1;
@@ -116,6 +130,7 @@ export function symmetricCipher(spec, keyBytes) {
   };
   const aad = spec.aad ? toBytes(spec.aad.value, spec.aad.encoding) : null;
   const usePadding = !isAead && !alg.includes('-ctr') && padding === 'pkcs7';
+  const zip = compressor(spec.compress);
 
   return {
     deterministic: !ivPrefix && !ivField,
@@ -127,7 +142,7 @@ export function symmetricCipher(spec, keyBytes) {
       const c = createC(alg, keyBytes, isEcb ? null : iv, isAead ? { authTagLength: tagLen } : undefined);
       c.setAutoPadding(usePadding);
       if (aad) c.setAAD(aad);
-      const body = Buffer.concat([c.update(pad(toBytes(plain, inEnc), padding, block)), c.final()]);
+      const body = Buffer.concat([c.update(pad(zip.pack(toBytes(plain, inEnc)), padding, block)), c.final()]);
       const parts = [ivPrefix ? iv : null, body, isAead ? c.getAuthTag() : null].filter(Boolean);
       return fromBytes(Buffer.concat(parts), outEnc);
     },
@@ -146,7 +161,7 @@ export function symmetricCipher(spec, keyBytes) {
         raw = raw.subarray(0, raw.length - tagLen);
       }
       const out = Buffer.concat([d.update(raw), d.final()]);
-      return fromBytes(unpad(out, padding, block), inEnc);
+      return fromBytes(zip.unpack(unpad(out, padding, block)), inEnc);
     },
   };
 }
@@ -176,13 +191,14 @@ export function opensslPassphraseCipher(spec, passBytes) {
   const inEnc = spec.inEncoding || 'utf8';
   const outEnc = spec.outEncoding || 'base64';
   const MAGIC = Buffer.from('Salted__', 'binary');
+  const zip = compressor(spec.compress);
   return {
     deterministic: false, // random salt each time
     encrypt(plain) {
       const salt = crypto.randomBytes(8);
       const { key, iv } = evpBytesToKey(passBytes, salt, keyLen, ivLen);
       const c = crypto.createCipheriv(alg, key, iv);
-      const body = Buffer.concat([c.update(toBytes(plain, inEnc)), c.final()]);
+      const body = Buffer.concat([c.update(zip.pack(toBytes(plain, inEnc))), c.final()]);
       return fromBytes(Buffer.concat([MAGIC, salt, body]), outEnc);
     },
     decrypt(text) {
@@ -191,7 +207,7 @@ export function opensslPassphraseCipher(spec, passBytes) {
       const salt = raw.subarray(8, 16);
       const { key, iv } = evpBytesToKey(passBytes, salt, keyLen, ivLen);
       const d = crypto.createDecipheriv(alg, key, iv);
-      return fromBytes(Buffer.concat([d.update(raw.subarray(16)), d.final()]), inEnc);
+      return fromBytes(zip.unpack(Buffer.concat([d.update(raw.subarray(16)), d.final()])), inEnc);
     },
   };
 }

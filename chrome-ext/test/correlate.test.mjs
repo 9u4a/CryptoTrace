@@ -147,3 +147,19 @@ test('a decrypt recorded AFTER its response (worker decrypts later) is still pla
   correlateLate(dec, records);
   assert.deepEqual({ ...dec.applyResponse }, { in: 'body', at: '/api/profile', ivPrefix: 12 });
 });
+
+test('a ciphertext inside base64 / hex-of-base64 wrapped JSON -> apply with wrap {encoding, path}', () => {
+  const correlate = load();
+  const ct = 'U3VwZXJTZWNyZXRDaXBoZXJ0ZXh0PT0=';
+  const a = { lib: 'x', op: 'encrypt', output: { encoding: 'base64', value: ct } };
+  const once = Buffer.from(JSON.stringify({ d: ct, ts: 1 })).toString('base64');
+  correlate({ lib: 'transport', op: 'fetch', url: '/w', body: { kind: 'json', fields: [{ path: '$.wrapped', value: once }] } }, [a]);
+  assert.deepEqual(JSON.parse(JSON.stringify(a.apply)), { in: 'json', path: '$.wrapped', at: '/w', wrap: { encoding: 'base64', path: '$.d' } });
+  const b = { lib: 'x', op: 'encrypt', output: { encoding: 'base64', value: ct } };
+  const twice = Buffer.from(Buffer.from(JSON.stringify({ x: { list: ['a', ct] } })).toString('base64')).toString('hex');
+  correlate({ lib: 'transport', op: 'fetch', url: '/h', headers: [['X-Blob', twice]] }, [b]);
+  assert.deepEqual(JSON.parse(JSON.stringify(b.apply.wrap)), { encoding: ['base64', 'hex'], path: '$.x.list[1]' });
+  const c = { lib: 'x', op: 'encrypt', output: { encoding: 'base64', value: ct } };
+  correlate({ lib: 'transport', op: 'fetch', url: '/n', body: { kind: 'json', fields: [{ path: '$.v', value: Buffer.from('plain text, not json at all').toString('base64') }] } }, [c]);
+  assert.equal(c.apply, undefined, 'no JSON inside: no placement');
+});

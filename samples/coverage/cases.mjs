@@ -13,6 +13,7 @@
 // client: a function serialized into the page; it must define window.__run(plain) -> Promise (sends once).
 // decrypt(req, ctx): what the target server does -> the plaintext (throws if it rejects the request).
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
@@ -367,9 +368,8 @@ export const CASES = [
     decrypt: (req) => Buffer.from(b64(req.json().z).map((x, i) => x ^ (0x5a + i) & 0xff)).toString('utf8'),
   },
   {
-    id: 'double-layer', group: 'transport', title: 'CryptoJS ciphertext wrapped in JSON, the whole JSON base64-encoded again', expect: 'locate',
+    id: 'double-layer', group: 'transport', title: 'CryptoJS ciphertext wrapped in JSON, the whole JSON base64-encoded again', expect: 'auto',
     libs: ['/vendor/crypto-js-4.2.0.js'],
-    note: 'nested encodings around the ciphertext are not modelled by apply rules',
     client() {
       const K = CryptoJS.enc.Utf8.parse('cov-dbl-key-0016');
       const IV = CryptoJS.enc.Utf8.parse('cov-dbl-iv--0016');
@@ -550,6 +550,24 @@ export const CASES = [
       fresh.seen.add(nonce);
       fresh.lastTs = Number(ts);
       return aes('aes-128-cbc', Buffer.from('cov-hfr-key-0016'), Buffer.from('cov-hfr-iv--0016'), b64(data));
+    },
+  },
+  {
+    id: 'gzip-cjs', group: 'transport', title: 'JSON gzip-compressed (CompressionStream) before CryptoJS AES-CBC', expect: 'auto',
+    libs: ['/vendor/crypto-js-4.2.0.js'],
+    client() {
+      const K = CryptoJS.enc.Utf8.parse('cov-gzp-key-0016');
+      const IV = CryptoJS.enc.Utf8.parse('cov-gzp-iv--0016');
+      const gzip = async (text) => new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+      window.__run = async (plain) => {
+        const z = await gzip(JSON.stringify({ q: plain }));
+        const data = CryptoJS.AES.encrypt(CryptoJS.lib.WordArray.create(z), K, { iv: IV }).toString();
+        await fetch('/cov/gzip-cjs/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data }) });
+      };
+    },
+    decrypt: (req) => {
+      const d = crypto.createDecipheriv('aes-128-cbc', Buffer.from('cov-gzp-key-0016'), Buffer.from('cov-gzp-iv--0016'));
+      return JSON.parse(zlib.gunzipSync(Buffer.concat([d.update(b64(req.json().data)), d.final()]), { maxOutputLength: 1 << 20 }).toString()).q;
     },
   },
   {

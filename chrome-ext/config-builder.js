@@ -140,6 +140,20 @@
     return bytes ? utf8Text(bytes) : null;
   }
 
+  // A plaintext the page compressed before encrypting (pako, CompressionStream): gzip (1f 8b) or zlib deflate
+  // (78 xx, header checksum). The server then compresses before encrypting and inflates after decrypting.
+  // Raw deflate has no header and can't be told from other bytes.
+  function compressionOf(v) {
+    if (!v || v.value == null) return null;
+    let b = null;
+    if (v.encoding === 'hex' && /^[0-9a-fA-F]+$/.test(v.value)) b = [parseInt(v.value.slice(0, 2), 16), parseInt(v.value.slice(2, 4), 16), parseInt(v.value.slice(4, 6), 16)];
+    else if (v.encoding === 'base64') b = (b64Bytes(String(v.value).slice(0, 8)) || []).slice(0, 3);
+    if (!b || b.length < 3) return null;
+    if (b[0] === 0x1f && b[1] === 0x8b && b[2] === 0x08) return 'gzip';
+    if (b[0] === 0x78 && [0x01, 0x5e, 0x9c, 0xda].includes(b[1]) && ((b[0] << 8) | b[1]) % 31 === 0) return 'deflate';
+    return null;
+  }
+
   // PKCS#7 pad length at the end of `bytes` (1..16), or 0 if it isn't PKCS#7-padded.
   function pkcs7Len(bytes) {
     if (!bytes || !bytes.length || bytes.length % 16) return 0;
@@ -419,6 +433,11 @@
           }
           if (placed.encoding) spec.outEncoding = placed.encoding; // ciphertext re-encoded on the wire (e.g. hex)
           if (!passphrase && r.iv && r.iv.value && !spec.iv) spec.iv = { value: r.iv.value, encoding: r.iv.encoding === 'base64' || r.iv.encoding === 'utf8' ? r.iv.encoding : 'hex' };
+          const zipped = r.op === 'encrypt' ? compressionOf(r.input) : r.op === 'decrypt' ? compressionOf(r.output) : null;
+          if (zipped) {
+            spec.compress = zipped;
+            spec._note = [spec._note, `plaintext is ${zipped}-compressed before encryption: shown decompressed, compressed again on send`].filter(Boolean).join('; ');
+          }
           cfg.ciphers[id] = spec;
         }
       }

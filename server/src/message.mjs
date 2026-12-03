@@ -3,6 +3,7 @@
 // `path` (with query string) is only present for requests.
 import { getAt, setAt, parsePath, expand } from './jsonpath.mjs';
 import { computeRule } from './integrity.mjs';
+import { toBytes, fromBytes } from './encoding.mjs';
 
 export const PLAIN_MARKER = 'x-ct-plain';
 // A field whose cipher can only encrypt (e.g. RSA with just the public key) can't be shown as plaintext.
@@ -182,14 +183,45 @@ export function transform(profile, rules, msg, direction, integrity = [], reques
   };
   const dec = (cipher, v) => (cipher.canDecrypt === false ? KEEP + v : cipher.decrypt(v, ctxOf(cipher)));
   const enc = (cipher, v) => (typeof v === 'string' && v.startsWith(KEEP) ? v.slice(KEEP.length) : cipher.encrypt(v, ctxOf(cipher)));
-  const run = (cipher, v) => (direction === 'decrypt' ? dec(cipher, v) : enc(cipher, v));
+  const plainRun = (cipher, v) => (direction === 'decrypt' ? dec(cipher, v) : enc(cipher, v));
+
+  // A wrapped field (rule.wrap): the value is encoding(JSON text) with the ciphertext at wrap.path inside.
+  // Decrypt shows the inner JSON with that ciphertext replaced by its plaintext; encrypt does the reverse and
+  // re-encodes. Returned as an object for a JSON field (edited in place), as compact JSON text elsewhere.
+  const wrapDec = (w, cipher, v) => {
+    const inner = JSON.parse(toBytes(String(v), w.encoding).toString('utf8'));
+    let any = false;
+    for (const parts of expand(inner, w.parts)) {
+      const x = getAt(inner, parts);
+      if (x === undefined) continue;
+      setAt(inner, parts, cipher.canDecrypt === false ? KEEP + x : embed(dec(cipher, String(x))));
+      any = true;
+    }
+    if (!any) throw new Error(`wrapped JSON has nothing at ${w.path}`);
+    return inner;
+  };
+  const wrapEnc = (w, cipher, v) => {
+    const inner = typeof v === 'string' ? JSON.parse(v) : v;
+    for (const parts of expand(inner, w.parts)) {
+      const x = getAt(inner, parts);
+      if (x !== undefined) setAt(inner, parts, enc(cipher, unembed(x)));
+    }
+    return fromBytes(Buffer.from(JSON.stringify(inner), 'utf8'), w.encoding);
+  };
+  let run = plainRun;
 
   for (const r of rules) {
     if (r.pathRe && !r.pathRe.test(rulePath || '')) continue;
     const cipher = profile.ciphers[r.cipher];
+    run = r.wrap
+      ? (c, v) => (direction === 'decrypt' ? JSON.stringify(wrapDec(r.wrap, c, v)) : wrapEnc(r.wrap, c, v))
+      : plainRun;
     const where = r.in === 'json' ? r.path : r.name || 'body';
     try {
-      if (r.in === 'body') {
+      if (r.in === 'body' && r.wrap) {
+        if (!body) continue;
+        body = direction === 'decrypt' ? JSON.stringify(wrapDec(r.wrap, cipher, body), null, 2) : wrapEnc(r.wrap, cipher, body);
+      } else if (r.in === 'body') {
         if (!body) continue;
         body = direction === 'decrypt' ? (cipher.canDecrypt === false ? KEEP + body : pretty(dec(cipher, body)))
           : body.startsWith(KEEP) ? body.slice(KEEP.length) : enc(cipher, compact(body));
@@ -231,7 +263,8 @@ export function transform(profile, rules, msg, direction, integrity = [], reques
         for (const parts of paths) {
           const v = getAt(json, parts);
           if (v === undefined) continue;
-          setAt(json, parts, direction === 'decrypt' ? (cipher.canDecrypt === false ? KEEP + v : embed(dec(cipher, v)))
+          if (r.wrap) setAt(json, parts, direction === 'decrypt' ? wrapDec(r.wrap, cipher, v) : wrapEnc(r.wrap, cipher, v));
+          else setAt(json, parts, direction === 'decrypt' ? (cipher.canDecrypt === false ? KEEP + v : embed(dec(cipher, v)))
             : enc(cipher, unembed(v)));
           any = true;
         }

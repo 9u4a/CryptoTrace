@@ -2,7 +2,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { toBytes } from './encoding.mjs';
+import { toBytes, ENCODINGS } from './encoding.mjs';
 import { symmetricCipher, rsaCipher, opensslPassphraseCipher, ecdhShared } from './cipher.mjs';
 import { deriveKey } from './kdf.mjs';
 import { identifyCipher } from './identify.mjs';
@@ -148,7 +148,16 @@ function validateRules(file, rules = [], ciphers) {
     if (r.pathRegex != null) {
       try { pathRe = new RegExp(r.pathRegex); } catch (e) { fail(file, `apply rule #${i}: bad pathRegex: ${e.message}`); }
     }
-    return { ...r, parts: r.in === 'json' ? parsePath(r.path) : null, pathRe };
+    // wrap: the field holds an encoded JSON document and the ciphertext sits inside it, e.g. base64({"d": <ct>})
+    let wrap = null;
+    if (r.wrap != null) {
+      const w = r.wrap;
+      if (!w.path) fail(file, `apply rule #${i}: wrap needs "path" (where the ciphertext sits inside the wrapped JSON)`);
+      const encs = Array.isArray(w.encoding) ? w.encoding : [w.encoding || 'base64'];
+      for (const e of encs) if (!ENCODINGS.includes(e)) fail(file, `apply rule #${i}: wrap encoding "${e}" unknown (${ENCODINGS.join(', ')})`);
+      wrap = { encoding: Array.isArray(w.encoding) ? w.encoding : w.encoding || 'base64', path: w.path, parts: parsePath(w.path) };
+    }
+    return { ...r, parts: r.in === 'json' ? parsePath(r.path) : null, pathRe, wrap };
   });
 }
 

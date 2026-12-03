@@ -11,6 +11,9 @@ beside the existing ones and, for any `server/` change, rebuild the exe (`node s
   message (`{from: "field", in: json|header|query|form, path|name, encoding}`): the cipher reads it through
   the `ctx` that `message.mjs transform` passes, and writes a fresh one on encrypt. `chrome-ext/correlate.js`
   learns the prefix / field placement (byte-level matching) and `config-builder.js` turns it into the spec.
+- **Compression:** `compress: "gzip" | "deflate" | "deflate-raw"` on a cipher compresses the plaintext before
+  encryption and inflates it after decryption (`node:zlib`, output capped at 8 MiB). `config-builder.js`
+  sets it when the captured plaintext starts with a gzip or zlib header (raw deflate can't be detected).
 - **Capture → config:** `chrome-ext/config-builder.js` — `cryptojsAlg` / `webcryptoAlg` map a captured
   call to a cipher spec. Add the algorithm/mode name here so exports pick it up.
 
@@ -46,6 +49,11 @@ scope. A binary **wire body** needs no new location — give the `in:body` ciphe
 (base64/hex) and Burp decodes it to raw bytes via the `bodyEncoding` transport flag.
 Any apply rule may carry an optional `pathRegex` (tested against the request path, also for its response)
 so one profile can hold different strategies for different endpoints on the same host.
+`wrap: {encoding, path}` on a rule: the location holds an encoded JSON document with the ciphertext inside,
+e.g. `{"in":"json","path":"$.wrapped","wrap":{"encoding":"base64","path":"$.d"}}` for
+`{"wrapped": base64('{"d":"<ct>","ts":1}')}`. `encoding` is one name or a layer list (innermost first, as in
+`outEncoding`). Decrypt shows the inner document with the plaintext in place; encrypt re-encodes it.
+`correlate.js` learns it by peeling up to 4 hex/base64 layers off a value that matched nothing directly.
 
 ## Config conflict warnings
 `profile.mjs collectWarnings` — non-fatal load-time smells surfaced in the `load` result's `warnings[]`
