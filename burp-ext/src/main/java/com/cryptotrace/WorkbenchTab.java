@@ -33,7 +33,8 @@ public final class WorkbenchTab {
     static final long TIMEOUT_MS = 3000; // same as the Decrypted tab
     private static final Color OK = new Color(0x18, 0x80, 0x38);
     private static final Color BAD = new Color(0xc0, 0x20, 0x20);
-    private static final int LABEL_W = 92;
+    private static final int LABEL_W = 84;
+    private static final int FIELD_W = 360; // key / IV / signature: wide enough for a 256-bit hex key
 
     private final ServerClient server;
     private final JPanel root = new JPanel(new BorderLayout(0, 8));
@@ -42,10 +43,10 @@ public final class WorkbenchTab {
     final JComboBox<String> alg = editable("aes-128-cbc", "aes-192-cbc", "aes-256-cbc", "aes-128-ecb", "aes-256-ecb",
             "aes-128-gcm", "aes-256-gcm", "aes-128-ctr", "aes-256-ctr", "seed-cbc", "seed-ecb", "aria-128-cbc", "rsa");
     final JComboBox<String> padding = new JComboBox<>(new String[]{"pkcs7", "none", "zero", "ansix923", "iso10126", "iso7816", "oaep", "pkcs1"});
-    final JComboBox<String> kdf = new JComboBox<>(new String[]{"none", "openssl-md5 (CryptoJS passphrase)"});
+    final JComboBox<String> kdf = new JComboBox<>(new String[]{"none", "CryptoJS passphrase"});
     final JTextArea key = new JTextArea(1, 40);
     final JComboBox<String> keyEnc = new JComboBox<>(new String[]{"utf8", "hex", "base64", "base64url"});
-    final JComboBox<String> ivMode = new JComboBox<>(new String[]{"static", "prefix (in the ciphertext)", "separate field", "none (ECB)"});
+    final JComboBox<String> ivMode = new JComboBox<>(new String[]{"static", "prefix", "field", "none"});
     final JTextField iv = new JTextField(32);
     final JComboBox<String> ivEnc = new JComboBox<>(new String[]{"utf8", "hex", "base64", "base64url"});
     final JComboBox<String> textEnc = new JComboBox<>(new String[]{"utf8", "hex", "base64", "latin1"});
@@ -57,6 +58,7 @@ public final class WorkbenchTab {
     final JTextArea output = new JTextArea(6, 40);
     final JLabel status = new JLabel("Ready. The crypto server must be running (Start / Reload).");
     private final JLabel keyHint = hint("");
+    private final JScrollPane keyScroll = new JScrollPane(key);
 
     public WorkbenchTab(ServerClient server) {
         this.server = server;
@@ -98,24 +100,27 @@ public final class WorkbenchTab {
 
         alg.setToolTipText("Any OpenSSL cipher name Node knows, plus seed-* and rsa");
         key.setToolTipText("Key text in the chosen encoding. RSA: paste a PEM (public key encrypts, private key decrypts)");
-        ivMode.setToolTipText("static: the IV here. prefix: the first bytes of the ciphertext. separate field: an IV sent"
-                + " in another field (paste it here to decrypt; Encrypt writes the fresh one here)");
+        ivMode.setToolTipText("static: the IV here. prefix: the first bytes of the ciphertext. field: an IV sent"
+                + " in another field (paste it here to decrypt; Encrypt writes the fresh one here). none: ECB");
         padding.setToolTipText("Block padding; oaep / pkcs1 are for rsa");
+        kdf.setToolTipText("CryptoJS passphrase: AES.encrypt(text, \"string\") -- key and IV derived from the passphrase (OpenSSL Salted__ format)");
         signature.setToolTipText("The signature as sent: hex, base64, base64url, \"sha256=...\" or \"t=..,v1=...\"");
 
-        JPanel cipher = section("Cipher  (Encrypt / Decrypt)");
-        cipher.add(line("Algorithm", null, alg, label("Padding"), padding, label("KDF"), kdf));
-        cipher.add(line("Key", new JScrollPane(key), label("as"), keyEnc));
-        cipher.add(line("", keyHint));
-        JPanel ivBox = new JPanel(new BorderLayout(6, 0));
-        ivBox.add(ivMode, BorderLayout.WEST);
-        ivBox.add(iv, BorderLayout.CENTER);
-        cipher.add(line("IV", ivBox, label("as"), ivEnc));
-        cipher.add(line("Plaintext as", null, textEnc, label("Ciphertext as"), ctEnc));
+        iv.setPreferredSize(new Dimension(FIELD_W - ivMode.getPreferredSize().width - 6, iv.getPreferredSize().height));
+        signature.setPreferredSize(new Dimension(FIELD_W, signature.getPreferredSize().height));
+        keyScroll.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED);
+        keyScroll.setPreferredSize(new Dimension(FIELD_W, iv.getPreferredSize().height + 4));
 
-        JPanel sig = section("Signature  (HMAC / Hash / Verify, uses the key above; Hash and Verify without a key = plain hash)");
-        sig.add(line("Digest", null, digestAlg, label("written as"), digestEnc));
-        sig.add(line("Signature", signature, hint("for Verify")));
+        JPanel cipher = section("Cipher", "Encrypt / Decrypt");
+        cipher.add(line("Algorithm", alg, label("Padding"), padding, label("KDF"), kdf));
+        cipher.add(line("Key", keyScroll, label("as"), keyEnc));
+        cipher.add(line("", keyHint));
+        cipher.add(line("IV", ivMode, iv, label("as"), ivEnc));
+        cipher.add(line("Plaintext", textEnc, label("Ciphertext"), ctEnc));
+
+        JPanel sig = section("Signature", "HMAC / Hash / Verify -- uses the key above; without a key, a plain hash");
+        sig.add(line("Digest", digestAlg, label("written as"), digestEnc));
+        sig.add(line("Signature", signature, hint("(for Verify)")));
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
         actions.add(button("Encrypt", "Encrypt the input with the cipher above", () -> run("encrypt")));
@@ -143,6 +148,7 @@ public final class WorkbenchTab {
         top.setLayout(new BoxLayout(top, BoxLayout.Y_AXIS));
         for (JComponent c : new JComponent[]{cipher, sig, actions, statusRow}) {
             c.setAlignmentX(Component.LEFT_ALIGNMENT);
+            if (c == cipher || c == sig) c.setMaximumSize(new Dimension(c.getPreferredSize().width, Integer.MAX_VALUE));
             top.add(c);
             top.add(Box.createVerticalStrut(4));
         }
@@ -177,7 +183,7 @@ public final class WorkbenchTab {
         ivMode.setEnabled(ivUsed);
         iv.setEnabled(ivUsed && (m == 0 || m == 2));
         ivEnc.setEnabled(ivUsed && (m == 0 || m == 2));
-        key.setRows(rsa ? 4 : 1);
+        keyScroll.setPreferredSize(new Dimension(FIELD_W, rsa ? 76 : iv.getPreferredSize().height + 4));
         keyHint.setText(rsa ? "RSA: paste a PEM. A public key encrypts only; decrypting needs the private key."
                 : passphrase ? "Passphrase mode: key and IV come from the passphrase and the salt in the ciphertext."
                 : ecb ? "ECB: no IV." : "");
@@ -185,29 +191,29 @@ public final class WorkbenchTab {
         root.revalidate();
     }
 
-    private static JPanel section(String title) {
+    /** A box with a bold title and a grey one-line explanation; its border hugs the content. */
+    private static JPanel section(String title, String what) {
         JPanel p = new JPanel();
         p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
-        p.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createTitledBorder(title),
-                BorderFactory.createEmptyBorder(2, 6, 4, 6)));
+        javax.swing.border.TitledBorder tb = BorderFactory.createTitledBorder(title);
+        Font f = new JLabel().getFont();
+        tb.setTitleFont(f.deriveFont(Font.BOLD, f.getSize2D() + 1f));
+        p.setBorder(BorderFactory.createCompoundBorder(tb, BorderFactory.createEmptyBorder(0, 6, 4, 6)));
+        JLabel w = hint(what);
+        w.setAlignmentX(Component.LEFT_ALIGNMENT);
+        w.setBorder(BorderFactory.createEmptyBorder(0, 0, 4, 0));
+        p.add(w);
         return p;
     }
 
-    /** One form line: a fixed-width label, an optional field that takes the spare width, then the rest. */
-    private static JPanel line(String label, Component grow, Component... tail) {
-        JPanel p = new JPanel(new BorderLayout(6, 0));
+    /** One form line: a fixed-width label, then the cells left to right at their own size. */
+    private static JPanel line(String label, Component... cells) {
+        JPanel p = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
         JLabel l = new JLabel(label);
         l.setPreferredSize(new Dimension(LABEL_W, l.getPreferredSize().height));
-        p.add(l, BorderLayout.WEST);
-        JPanel rest = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
-        for (Component c : tail) rest.add(c);
-        if (grow != null) {
-            p.add(grow, BorderLayout.CENTER);
-            p.add(rest, BorderLayout.EAST);
-        } else {
-            p.add(rest, BorderLayout.CENTER);
-        }
-        p.setMaximumSize(new Dimension(Integer.MAX_VALUE, p.getPreferredSize().height + 40));
+        p.add(l);
+        for (Component c : cells) p.add(c);
+        p.setAlignmentX(Component.LEFT_ALIGNMENT);
         return p;
     }
 
