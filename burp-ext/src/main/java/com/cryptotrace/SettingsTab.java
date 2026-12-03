@@ -74,6 +74,31 @@ public final class SettingsTab {
 
     private final OracleBroker oracle;
     private final Scopes scopes;
+    private final javax.swing.JTabbedPane tabs = new javax.swing.JTabbedPane();
+    private final javax.swing.JSplitPane split = new javax.swing.JSplitPane(javax.swing.JSplitPane.VERTICAL_SPLIT);
+
+    /**
+     * Adds the Workbench as the last sub-tab. While it is shown the log shrinks to a strip (the form and the
+     * input/output need the height); leaving it restores the divider. A selection sent from the context menu
+     * brings it to front.
+     */
+    public void addWorkbench(WorkbenchTab wb) {
+        Component c = wb.component();
+        tabs.addTab("Workbench", c);
+        tabs.setToolTipTextAt(tabs.getTabCount() - 1, "Encrypt / decrypt / HMAC / verify with a key typed by hand");
+        int[] saved = {-1};
+        tabs.addChangeListener(e -> {
+            boolean on = tabs.getSelectedComponent() == c;
+            if (on && saved[0] < 0) {
+                saved[0] = split.getDividerLocation();
+                split.setDividerLocation(Math.max(saved[0], split.getHeight() - 120));
+            } else if (!on && saved[0] >= 0) {
+                split.setDividerLocation(saved[0]);
+                saved[0] = -1;
+            }
+        });
+        wb.onReceive(() -> tabs.setSelectedComponent(c));
+    }
     private final JCheckBox oracleEnabled = new JCheckBox();
     private final JTextField oracleInterval = new JTextField(5);
 
@@ -104,7 +129,6 @@ public final class SettingsTab {
         copyTop.addActionListener(e -> copyToken());
         JPanel bar = row(start, stop, status, gap(18), new JLabel("Bridge:"), bridgeStatus, copyTop);
 
-        javax.swing.JTabbedPane tabs = new javax.swing.JTabbedPane();
         tabs.addTab("Configs", configsTab());
         tabs.addTab("Browser bridge", pinTop(bridgeTab()));
         tabs.addTab("Server", pinTop(serverTab()));
@@ -120,7 +144,8 @@ public final class SettingsTab {
         logPanel.add(row(logTitle, clearLog), BorderLayout.NORTH);
         logPanel.add(new JScrollPane(log), BorderLayout.CENTER);
 
-        javax.swing.JSplitPane split = new javax.swing.JSplitPane(javax.swing.JSplitPane.VERTICAL_SPLIT, tabs, logPanel);
+        split.setTopComponent(tabs);
+        split.setBottomComponent(logPanel);
         split.setResizeWeight(0.45);
         split.setDividerLocation(260);
         root.add(bar, BorderLayout.NORTH);

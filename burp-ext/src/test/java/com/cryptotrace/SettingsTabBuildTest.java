@@ -31,6 +31,7 @@ class SettingsTabBuildTest {
         keys.markPushed(new SessionKeys.Capture("a", "sk", "V"));
         SettingsTab tab = new SettingsTab(settings, new ServerClient(line -> { }, 1000), keys, scopes);
         assertNotNull(tab.component());
+        tab.addWorkbench(new WorkbenchTab(new ServerClient(line -> { }, 1000))); // Workbench is a sub-tab
         assertNotNull(store.get("cryptotrace.bridge.token"), "token generated once and persisted");
         tab.stopServer(); // Stop works even when nothing runs, and leaves no scope or key behind
         assertTrue(scopes.isEmpty());

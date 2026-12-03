@@ -15,7 +15,7 @@ import java.util.List;
 
 /**
  * Right-click menu. "Send to Repeater (Plain)": decrypt, add X-CT-Plain, open in Repeater.
- * "Send selection to CT Workbench": the text selected in a message editor becomes the Workbench input.
+ * "Send selection to CryptoTrace Workbench": the text selected in a message editor becomes the Workbench input.
  */
 public final class PlainContextMenu implements ContextMenuItemsProvider {
     private final MontoyaApi api;
@@ -47,7 +47,7 @@ public final class PlainContextMenu implements ContextMenuItemsProvider {
             event.messageEditorRequestResponse().ifPresent(m -> {
                 String text = selection(m);
                 if (text == null || text.isEmpty()) return;
-                JMenuItem toBench = new JMenuItem("Send selection to CT Workbench");
+                JMenuItem toBench = new JMenuItem("Send selection to CryptoTrace Workbench");
                 toBench.addActionListener(e -> workbench.receive(text, event.invocationType().name().toLowerCase().replace('_', ' ')));
                 items.add(toBench);
             });

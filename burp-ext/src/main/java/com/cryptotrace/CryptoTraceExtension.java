@@ -22,7 +22,7 @@ public final class CryptoTraceExtension implements BurpExtension {
 
         api.userInterface().registerSuiteTab("CryptoTrace", tab[0].component());
         WorkbenchTab workbench = new WorkbenchTab(server);
-        api.userInterface().registerSuiteTab("CT Workbench", workbench.component());
+        tab[0].addWorkbench(workbench); // a sub-tab of the CryptoTrace tab
         api.userInterface().registerHttpRequestEditorProvider(PlainEditors.requests(api, crypto));
         api.userInterface().registerHttpResponseEditorProvider(PlainEditors.responses(api, crypto));
         api.userInterface().registerContextMenuItemsProvider(new PlainContextMenu(api, crypto, workbench));
