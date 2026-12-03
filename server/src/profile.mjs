@@ -5,6 +5,7 @@ import path from 'node:path';
 import { toBytes, ENCODINGS } from './encoding.mjs';
 import { symmetricCipher, rsaCipher, opensslPassphraseCipher, ecdhShared } from './cipher.mjs';
 import { deriveKey } from './kdf.mjs';
+import { jwtCipher } from './jwt.mjs';
 import { identifyCipher } from './identify.mjs';
 import { loadCustomCipher, loadCustomSign } from './custom.mjs';
 import { parsePath } from './jsonpath.mjs';
@@ -110,7 +111,15 @@ function buildCipher(file, name, spec, store, keySpecs, vectors = [], env = null
     const modPath = path.resolve(path.dirname(file), spec.custom);
     return loadCustomCipher(modPath, spec, store);
   }
-  if (!spec.alg) fail(file, `cipher "${name}": needs "alg" or "custom"`);
+  // A JWT the page signs: shown as {header, payload}, signed again on send (jwt.mjs). key = HMAC secret (HS*),
+  // privateKey = RS/PS/ES/EdDSA key; neither is needed to view a token, only to send a changed one.
+  if (spec.jwt) {
+    const k = keyOf(spec.key);
+    const pk = keyOf(spec.privateKey);
+    if (pendingKeys.length) return pendingCipher(name, pendingKeys, keySpecs);
+    try { return jwtCipher(spec, k, pk); } catch (e) { fail(file, `cipher "${name}": ${e.message}`); }
+  }
+  if (!spec.alg) fail(file, `cipher "${name}": needs "alg", "jwt" or "custom"`);
   if (spec.alg.toLowerCase() === 'rsa') {
     const pub = keyOf(spec.publicKey);
     const priv = keyOf(spec.privateKey);

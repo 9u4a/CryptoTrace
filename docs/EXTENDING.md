@@ -17,6 +17,14 @@ beside the existing ones and, for any `server/` change, rebuild the exe (`node s
 - **Capture → config:** `chrome-ext/config-builder.js` — `cryptojsAlg` / `webcryptoAlg` map a captured
   call to a cipher spec. Add the algorithm/mode name here so exports pick it up.
 
+## JWT signed by the page
+`server/src/jwt.mjs` — a cipher `{ "jwt": true | {"alg": "HS256"}, "key": <HMAC secret>, "privateKey": <RS/PS/ES/EdDSA key> }`
+on any apply location. Decrypt shows `{"header", "payload", "ct-jwt": {original, prefix?, claims?}}` (a "Bearer "
+prefix is kept; `claims` reads exp/nbf/iat against now). An unchanged header and payload send the original token;
+a changed one is signed with the configured key, and without one the request is blocked. `alg: "none"` is
+never produced. `config-builder.js` makes it from an HMAC whose input is `<b64url header>.<b64url payload>`
+(header alg HS256/384/512) and whose output is sent as the token's third part.
+
 ## Key derivation (KDF)
 `server/src/kdf.mjs` — add a branch to `deriveKey` (pbkdf2/scrypt/hkdf today). `profile.mjs buildCipher`
 already routes any `spec.kdf` through it. CryptoJS passphrase mode is the separate `openssl-md5` path.

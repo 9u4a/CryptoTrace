@@ -669,3 +669,24 @@ test('selftest vectors are capped per cipher and deduplicated (long sessions, au
   // The oldest vectors are kept, so later captures don't change the config (auto-send stays quiet).
   assert.deepEqual(out.filter((x) => x.cipher === 'c1').map((x) => x.plain), [0, 1, 2, 3, 4].map((n) => `{"n":${n}}`));
 });
+
+test('an HMAC over "header.payload" sent as a JWT -> jwt cipher on that field, scope from its frame', () => {
+  const buildConfig = loadBuilder();
+  const b64u = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const input = `${b64u({ alg: 'HS256', typ: 'JWT' })}.${b64u({ sub: 'a' })}`;
+  const sig = crypto.createHmac('sha256', 'jwt-test-key').update(input).digest();
+  const cfg = buildConfig([{ lib: 'cryptojs', op: 'hmac', alg: { name: 'SHA256' }, key: { encoding: 'utf8', value: 'jwt-test-key' },
+    input: { encoding: 'utf8', value: input }, output: { encoding: 'hex', value: sig.toString('hex') },
+    apply: { in: 'json', path: '$.jwt', token: sig.toString('base64url'), sent: `${input}.${sig.toString('base64url')}` },
+    frame: 'http://app.test/' }]);
+  assert.equal(cfg.integrity.length, 0, 'not an integrity rule');
+  const [id] = Object.keys(cfg.ciphers);
+  assert.deepEqual(JSON.parse(JSON.stringify(cfg.ciphers[id].jwt)), { alg: 'HS256' });
+  assert.deepEqual(JSON.parse(JSON.stringify(cfg.apply.request)), [{ in: 'json', path: '$.jwt', cipher: id }]);
+  assert.equal(cfg.scope[0].host, 'app.test');
+  assert.equal(loadIntoEngine(cfg).error, undefined);
+  // a plain HMAC (not a JWT shape) stays an integrity rule
+  const plain = buildConfig([{ lib: 'cryptojs', op: 'hmac', alg: { name: 'SHA256' }, key: { encoding: 'utf8', value: 'k' },
+    input: { encoding: 'utf8', value: 'abc.def' }, output: { encoding: 'hex', value: 'abcd' }, apply: { in: 'header', name: 'X-Sign' }, frame: 'http://app.test/' }]);
+  assert.equal(plain.integrity.length, 1);
+});

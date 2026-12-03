@@ -106,6 +106,7 @@ async function runCase(browser, c) {
     const dec = load.error ? null : eng.handle({ op: 'decryptRequest', host: '127.0.0.1', port, request: req });
     const view = dec && dec.request
       ? `${dec.request.path || ''}\n${dec.request.headers.map(([k, v]) => k + ': ' + v).join('\n')}\n${dec.request.body}` : '';
+    if (verbose) console.log(`--- ${id} load/decrypt:`, JSON.stringify({ loadError: load.error || null, selftest: load.selftest, applied: dec && dec.applied }).slice(0, 800));
     const times = (hay, needle) => String(hay).split(needle).length - 1;
     const need = c.markers || 1;
     const decryptOk = c.kind !== 'response' && times(view, `cov-${id}-2`) >= need;

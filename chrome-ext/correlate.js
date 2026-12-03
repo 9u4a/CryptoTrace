@@ -85,7 +85,7 @@
     if (v.length > 1024) return null;
     const ct = recordedBytes(rec[key]);
     if (!ct || ct.length < MIN_CT) return null;
-    for (const tok of v.split(/[\s,;:="]+/)) {
+    for (const tok of v.split(/[\s,;:=".]+/)) {
       if (tok.length < MIN_CT || tok === v) continue;
       // the '=' separator cuts base64 padding off: try the token with its padding first
       const padded = v.slice(v.indexOf(tok)).match(/^[A-Za-z0-9+/_-]+={1,2}/);

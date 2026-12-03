@@ -571,6 +571,24 @@ export const CASES = [
     },
   },
   {
+    id: 'jwt-hs256', group: 'integrity', title: 'JWT signed by the page (CryptoJS HmacSHA256, base64url) in a JSON field; target checks the signature', expect: 'auto',
+    libs: ['/vendor/crypto-js-4.2.0.js'],
+    client() {
+      const b64u = (wa) => CryptoJS.enc.Base64.stringify(wa).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const part = (o) => b64u(CryptoJS.enc.Utf8.parse(JSON.stringify(o)));
+      window.__run = async (plain) => {
+        const input = part({ alg: 'HS256', typ: 'JWT' }) + '.' + part({ sub: 'cov', q: plain, iat: Math.floor(Date.now() / 1000) });
+        const jwt = input + '.' + b64u(CryptoJS.HmacSHA256(input, 'cov-jwt-secret-01'));
+        await fetch('/cov/jwt-hs256/api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jwt }) });
+      };
+    },
+    decrypt: (req) => {
+      const [h, p, s] = String(req.json().jwt).split('.');
+      if (crypto.createHmac('sha256', 'cov-jwt-secret-01').update(h + '.' + p).digest('base64url') !== s) throw new Error('bad JWT signature');
+      return JSON.parse(Buffer.from(p, 'base64url').toString()).q;
+    },
+  },
+  {
     id: 'multi-field', group: 'transport', title: 'Two fields in one request, different keys and libraries (CryptoJS CBC + aes-js CTR)', expect: 'auto', markers: 2,
     libs: ['/vendor/crypto-js-4.2.0.js', '/vendor/aes-js-3.1.2.js'],
     client() {

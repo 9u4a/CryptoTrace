@@ -627,9 +627,40 @@
       if (text == null) return null;
       return { ...r, op, alg, key, input: { encoding: 'utf8', value: text } };
     }
+    // An HMAC over "<b64url header>.<b64url payload>" whose output is sent as the third part: a JWT the page
+    // signs (HS256/384/512). It becomes a jwt cipher on that location (payload shown and edited as JSON,
+    // signed again on send) instead of an integrity rule.
+    const JWT_HS = { sha256: 'HS256', sha384: 'HS384', sha512: 'HS512' };
+    function jwtOf(r) {
+      if (r.op !== 'hmac' || !r.apply) return null;
+      const input = String((r.input && r.input.value) || '');
+      const m = input.match(/^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/);
+      if (!m) return null;
+      let header;
+      try { header = JSON.parse(utf8Text(b64Bytes(m[1].replace(/-/g, '+').replace(/_/g, '/'))) || ''); } catch (_) { return null; }
+      const hs = JWT_HS[normAlg(r.alg)];
+      if (!header || header.alg !== hs) return null;
+      const sent = String(r.apply.sent || '');
+      if (sent && !sent.includes(input + '.')) return null;
+      return { alg: hs };
+    }
+    let jwtN = 0;
     for (const raw of records) {
       const r = raw && raw.apply ? digestCall(raw) : null;
       if (!r) continue;
+      const jwt = jwtOf(r);
+      if (jwt) {
+        const { in: where, path: p, name } = r.apply;
+        const loc = where === 'json' ? { in: 'json', path: p } : name ? { in: where, name } : { in: 'body' };
+        const same = (x) => x.in === loc.in && (x.path || '') === (loc.path || '') && (x.name || '') === (loc.name || '');
+        if (cfg.apply.request.some(same)) continue;
+        const id = `jwt${++jwtN}`;
+        cfg.ciphers[id] = { jwt: { alg: jwt.alg }, key: keyNameFor({ source: 'static', value: String(r.key.value), encoding: r.key.encoding }),
+          _note: `JWT signed by the page (${jwt.alg}): header and payload shown as JSON, signed again when changed` };
+        cfg.apply.request.push({ ...loc, cipher: id });
+        if (raw.frame) hosts.add(hostFromFrame(raw.frame)); // a config with only a JWT still needs its host in scope
+        continue;
+      }
       const target = r.apply.in === 'json' ? { in: 'json', path: r.apply.path }
         : r.apply.in === 'header' ? { in: 'header', name: r.apply.name }
         : r.apply.in === 'query' ? { in: 'query', name: r.apply.name }
