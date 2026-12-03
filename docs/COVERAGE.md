@@ -4,7 +4,7 @@ Measured by `node scripts/coverage.mjs` against the self-made coverage lab (`sam
 Each case runs the panel pipeline in headless Chrome; "got" is what actually happened to the request the target received
 (decrypted in Burp's view, edited, re-encrypted, accepted by the target).
 
-ok 38 · better 0 · GAP 0 · ERROR 0 (of 38)
+ok 40 · better 0 · GAP 0 · ERROR 0 (of 40)
 
 Levels: auto > trace > encrypt-only > skip > locate > scan-only > none.
 
@@ -33,7 +33,7 @@ Levels: auto > trace > encrypt-only > skip > locate > scan-only > none.
 | aes-module-site | no-api | aes-js inlined in an ES module (no global), CBC + PKCS#7, hex, key in module scope | trace | trace | ok | traced: Object.fromBytes / encryptBody / window.__run<br>identified: aes-256-cbc/pkcs7<br>scan: AES |
 | cjs-esm-wordarray | no-api | Same as cjs-esm (traced): key/IV are CryptoJS WordArrays, not bytes/strings | trace | trace | ok | traced: Object.stringify / WordArray.init.toString / Object.stringify / Object.toString / seal / window.__run<br>identified: aes-256-cbc/pkcs7<br>scan: SHA-1/SHA-256/Blowfish |
 | xor-custom | no-api | Home-made XOR + base64 "encryption" (no standard algorithm) | encrypt-only | encrypt-only | ok | traced: scramble / window.__run<br>oracle after reload: re-registered<br>re-encrypted by the page function (oracle) |
-| double-layer | transport | CryptoJS ciphertext wrapped in JSON, the whole JSON base64-encoded again | locate | locate | ok | traced: window.__run<br>scan: SHA-1/SHA-256/Blowfish |
+| double-layer | transport | CryptoJS ciphertext wrapped in JSON, the whole JSON base64-encoded again | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish |
 | resp-cjs-body | response | Response: whole body CryptoJS AES-CBC, decrypted by the page | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish |
 | resp-wc-json-iv | response | Response: WebCrypto AES-CBC {iv, data} JSON, decrypted by the page | auto | auto | ok |  |
 | session-handshake | library | Key handed out by a handshake per page session, then CryptoJS AES | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish |
@@ -43,6 +43,8 @@ Levels: auto > trace > encrypt-only > skip > locate > scan-only > none.
 | wc-hmac-header | integrity | X-Mac = base64(WebCrypto HMAC-SHA-256(body)), key imported once | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish |
 | forge-hmac | integrity | forge AES-CBC field + X-Sign = hex(forge HMAC-SHA-256(field)) | auto | auto | ok | scan: SHA-1/DES/SHA-256 |
 | hmac-fresh | integrity | X-Sign = HmacSHA256(data|X-Ts|X-Nonce); target rejects a reused nonce or a timestamp that is not newer | auto | auto | ok | traced: Object.stringify / WordArray.init.toString / window.__run<br>scan: SHA-1/SHA-256/Blowfish |
+| gzip-cjs | transport | JSON gzip-compressed (CompressionStream) before CryptoJS AES-CBC | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish |
+| jwt-hs256 | integrity | JWT signed by the page (CryptoJS HmacSHA256, base64url) in a JSON field; target checks the signature | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish |
 | multi-field | transport | Two fields in one request, different keys and libraries (CryptoJS CBC + aes-js CTR) | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish/AES |
 | cookie-token | transport | Ciphertext set with document.cookie and sent as a cookie | auto | auto | ok | scan: SHA-1/SHA-256/Blowfish |
 | worker-seed | no-api | SEED inside a Web Worker that also sends the request (no hookable API) | trace | trace | ok | traced: sealInWorker / self.onmessage<br>identified: seed-cbc/pkcs7<br>scan: SEED |

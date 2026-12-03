@@ -4,7 +4,7 @@ import { transform, PLAIN_MARKER, errorText } from './message.mjs';
 import { adhoc } from './adhoc.mjs';
 import { staticScan } from './static-scan.mjs';
 
-export const VERSION = '0.11.0'; // same as the jar and the Chrome extension (Burp warns on a mismatch)
+export const VERSION = '0.12.0'; // same as the jar and the Chrome extension (Burp warns on a mismatch)
 
 // Could some request fall in both scopes? Hosts equal (or one wildcard covers the other), ports compatible,
 // and paths not provably disjoint (equal, or one matches everything).
