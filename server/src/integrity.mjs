@@ -9,6 +9,18 @@ import { signData } from './cipher.mjs';
 
 export const INTEGRITY_TYPES = new Set(['hmac', 'hash', 'sign', 'timestamp', 'nonce', 'custom']);
 
+/** A digest as some page wrote it, read every way it could be: [{encoding, bytes}]. */
+export function digestReadings(text) {
+  const s = String(text || '').trim();
+  const out = [];
+  if (/^[0-9a-fA-F]+$/.test(s) && s.length % 2 === 0) {
+    out.push({ encoding: /[A-F]/.test(s) && !/[a-f]/.test(s) ? 'hex-upper' : 'hex', bytes: Buffer.from(s, 'hex') });
+  }
+  if (/^[A-Za-z0-9+/]+={0,2}$/.test(s)) out.push({ encoding: 'base64', bytes: Buffer.from(s, 'base64') });
+  if (/^[A-Za-z0-9_-]+$/.test(s) && /[-_]/.test(s)) out.push({ encoding: 'base64url', bytes: Buffer.from(s, 'base64url') });
+  return out;
+}
+
 // Replace {token} references against the current message via read(kind, key) and prior state.
 // {sig} is the value just computed (only inside a rule's "format").
 export function resolveTemplate(tpl, read, state) {

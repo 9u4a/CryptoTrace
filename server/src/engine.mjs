@@ -1,6 +1,7 @@
 // Operations exposed to Burp. Pure request -> result; transport lives in main.mjs.
 import { loadProfile, inScope, selftest } from './profile.mjs';
 import { transform, PLAIN_MARKER, errorText } from './message.mjs';
+import { adhoc } from './adhoc.mjs';
 
 export const VERSION = '0.10.0'; // same as the jar and the Chrome extension (Burp warns on a mismatch)
 
@@ -42,6 +43,9 @@ export function createEngine() {
 
   const ops = {
     health: () => ({ version: VERSION, profiles: profiles.map((p) => p.name) }),
+
+    // Workbench (Burp tab): a cipher or digest typed by hand, no profile involved. See adhoc.mjs.
+    adhoc: (req) => adhoc(req),
 
     // Replaces all loaded profiles. A bad file is reported, the rest still load.
     load({ files = [] }) {

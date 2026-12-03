@@ -8,7 +8,7 @@ import { deriveKey } from './kdf.mjs';
 import { identifyCipher } from './identify.mjs';
 import { loadCustomCipher, loadCustomSign } from './custom.mjs';
 import { parsePath } from './jsonpath.mjs';
-import { INTEGRITY_TYPES } from './integrity.mjs';
+import { INTEGRITY_TYPES, digestReadings } from './integrity.mjs';
 
 export const SCHEMA_VERSION = 1;
 const LOCATIONS = ['json', 'body', 'header', 'query', 'form', 'multipart', 'cookie'];
@@ -283,17 +283,6 @@ export function inScope(profile, host, port, pathname) {
 }
 
 // ---- integrity vectors: {integrity: <rule index>, input: <signed text>, output: <digest as sent>} ----
-// The digest as the page wrote it, read every way it could be: [{encoding, bytes}].
-function digestReadings(text) {
-  const s = String(text || '').trim();
-  const out = [];
-  if (/^[0-9a-fA-F]+$/.test(s) && s.length % 2 === 0) {
-    out.push({ encoding: /[A-F]/.test(s) && !/[a-f]/.test(s) ? 'hex-upper' : 'hex', bytes: Buffer.from(s, 'hex') });
-  }
-  if (/^[A-Za-z0-9+/]+={0,2}$/.test(s)) out.push({ encoding: 'base64', bytes: Buffer.from(s, 'base64') });
-  if (/^[A-Za-z0-9_-]+$/.test(s) && /[-_]/.test(s)) out.push({ encoding: 'base64url', bytes: Buffer.from(s, 'base64url') });
-  return out;
-}
 // Other ways the same static key text may have been meant (a hex-looking string used as text, or the reverse).
 function keyAlternatives(spec) {
   if (!spec || spec.source !== 'static' || typeof spec.value !== 'string') return [];

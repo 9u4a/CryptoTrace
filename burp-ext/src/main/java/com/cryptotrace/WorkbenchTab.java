@@ -1,0 +1,247 @@
+package com.cryptotrace;
+
+import com.google.gson.JsonObject;
+
+import javax.swing.BorderFactory;
+import javax.swing.JButton;
+import javax.swing.JComboBox;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.JScrollPane;
+import javax.swing.JSplitPane;
+import javax.swing.JTextArea;
+import javax.swing.JTextField;
+import javax.swing.SwingUtilities;
+import java.awt.BorderLayout;
+import java.awt.Component;
+import java.awt.FlowLayout;
+import java.awt.Font;
+import java.awt.GridBagConstraints;
+import java.awt.GridBagLayout;
+import java.awt.Insets;
+
+/**
+ * Suite tab "CT Workbench": encrypt / decrypt / HMAC / hash / verify with a cipher typed by hand, through the
+ * crypto server's "adhoc" op. For keys found outside the browser (an app, a WebView, a script read offline).
+ * Keys are kept only in this tab, never saved to Burp's preferences.
+ */
+public final class WorkbenchTab {
+    static final long TIMEOUT_MS = 3000; // same as the Decrypted tab
+
+    private final ServerClient server;
+    private final JPanel root = new JPanel(new BorderLayout(8, 8));
+
+    final JComboBox<String> alg = editable("aes-128-cbc", "aes-192-cbc", "aes-256-cbc", "aes-128-ecb", "aes-256-ecb",
+            "aes-128-gcm", "aes-256-gcm", "aes-128-ctr", "aes-256-ctr", "seed-cbc", "seed-ecb", "aria-128-cbc", "rsa");
+    final JComboBox<String> padding = new JComboBox<>(new String[]{"pkcs7", "none", "zero", "ansix923", "iso10126", "iso7816", "oaep", "pkcs1"});
+    final JComboBox<String> kdf = new JComboBox<>(new String[]{"none", "openssl-md5 (CryptoJS passphrase)"});
+    final JTextArea key = new JTextArea(2, 40);
+    final JComboBox<String> keyEnc = new JComboBox<>(new String[]{"utf8", "hex", "base64", "base64url"});
+    final JComboBox<String> ivMode = new JComboBox<>(new String[]{"static", "prefix (in the ciphertext)", "separate field", "none (ECB)"});
+    final JTextField iv = new JTextField(32);
+    final JComboBox<String> ivEnc = new JComboBox<>(new String[]{"utf8", "hex", "base64", "base64url"});
+    final JComboBox<String> textEnc = new JComboBox<>(new String[]{"utf8", "hex", "base64", "latin1"});
+    final JComboBox<String> ctEnc = new JComboBox<>(new String[]{"base64", "hex", "hex-upper", "base64url", "base32"});
+    final JComboBox<String> digestAlg = new JComboBox<>(new String[]{"sha256", "sha1", "sha384", "sha512", "md5"});
+    final JComboBox<String> digestEnc = new JComboBox<>(new String[]{"hex", "hex-upper", "base64", "base64url"});
+    final JTextField signature = new JTextField(40);
+    final JTextArea input = new JTextArea(8, 60);
+    final JTextArea output = new JTextArea(8, 60);
+    private final JLabel status = new JLabel(" ");
+
+    public WorkbenchTab(ServerClient server) {
+        this.server = server;
+        build();
+    }
+
+    public Component component() {
+        return root;
+    }
+
+    /** Context menu "Send selection to Workbench": the selected text becomes the input. */
+    public void receive(String text, String from) {
+        SwingUtilities.invokeLater(() -> {
+            input.setText(text);
+            input.setCaretPosition(0);
+            status.setText("received " + text.length() + " chars from " + from);
+        });
+    }
+
+    private static JComboBox<String> editable(String... items) {
+        JComboBox<String> c = new JComboBox<>(items);
+        c.setEditable(true);
+        return c;
+    }
+
+    private void build() {
+        root.setBorder(BorderFactory.createEmptyBorder(8, 10, 8, 10));
+        Font mono = new Font(Font.MONOSPACED, Font.PLAIN, 12);
+        for (JTextArea a : new JTextArea[]{key, input, output}) {
+            a.setFont(mono);
+            a.setLineWrap(true);
+        }
+        iv.setFont(mono);
+        signature.setFont(mono);
+        output.setEditable(false);
+        ivMode.addActionListener(e -> iv.setEnabled(ivMode.getSelectedIndex() == 0 || ivMode.getSelectedIndex() == 2));
+        key.setToolTipText("Key text in the chosen encoding. RSA: paste a PEM (public key encrypts, private key decrypts)");
+        ivMode.setToolTipText("static: the IV below. prefix: the first bytes of the ciphertext. separate field: an IV sent"
+                + " in another field (paste it below to decrypt; Encrypt shows the fresh one)");
+        padding.setToolTipText("Block padding; oaep / pkcs1 are for rsa");
+        signature.setToolTipText("Verify: the signature as sent. Hex, base64, base64url, \"sha256=...\" and \"t=..,v1=...\" are recognised");
+
+        JPanel form = new JPanel(new GridBagLayout());
+        int y = 0;
+        addRow(form, y++, "Algorithm", alg, new JLabel("Padding"), padding, new JLabel("KDF"), kdf);
+        addRow(form, y++, "Key", new JScrollPane(key), new JLabel("as"), keyEnc);
+        addRow(form, y++, "IV", ivMode, iv, new JLabel("as"), ivEnc);
+        addRow(form, y++, "Plaintext as", textEnc, new JLabel("Ciphertext as"), ctEnc);
+        addRow(form, y++, "Digest", digestAlg, new JLabel("written as"), digestEnc, new JLabel("Signature"), signature);
+
+        JButton enc = button("Encrypt", "Encrypt the input with the cipher above", () -> run("encrypt"));
+        JButton dec = button("Decrypt", "Decrypt the input with the cipher above", () -> run("decrypt"));
+        JButton hmac = button("HMAC", "HMAC of the input with the key above (key as text in its encoding)", () -> run("hmac"));
+        JButton hash = button("Hash", "Plain digest of the input (no key)", () -> run("hash"));
+        JButton verify = button("Verify", "Does the signature match the HMAC of the input? With no key: a plain hash", () -> run("verify"));
+        JButton swap = button("Output -> input", "Move the output into the input", () -> {
+            input.setText(output.getText());
+            output.setText("");
+        });
+        JPanel buttons = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        for (JButton b : new JButton[]{enc, dec, hmac, hash, verify, swap}) buttons.add(b);
+        buttons.add(status);
+
+        JPanel top = new JPanel(new BorderLayout(0, 6));
+        top.add(form, BorderLayout.NORTH);
+        top.add(buttons, BorderLayout.SOUTH);
+        JSplitPane io = new JSplitPane(JSplitPane.VERTICAL_SPLIT, titled("Input", input), titled("Output", output));
+        io.setResizeWeight(0.5);
+        root.add(top, BorderLayout.NORTH);
+        root.add(io, BorderLayout.CENTER);
+    }
+
+    private static JPanel titled(String title, JTextArea area) {
+        JPanel p = new JPanel(new BorderLayout());
+        JLabel l = new JLabel(title);
+        l.setFont(l.getFont().deriveFont(Font.BOLD));
+        p.add(l, BorderLayout.NORTH);
+        p.add(new JScrollPane(area), BorderLayout.CENTER);
+        return p;
+    }
+
+    private static JButton button(String text, String tip, Runnable action) {
+        JButton b = new JButton(text);
+        b.setToolTipText(tip);
+        b.addActionListener(e -> action.run());
+        return b;
+    }
+
+    private static void addRow(JPanel form, int y, String label, Component... cells) {
+        GridBagConstraints c = new GridBagConstraints();
+        c.gridy = y;
+        c.insets = new Insets(2, 0, 2, 6);
+        c.anchor = GridBagConstraints.WEST;
+        c.gridx = 0;
+        form.add(new JLabel(label), c);
+        for (int i = 0; i < cells.length; i++) {
+            c.gridx = i + 1;
+            boolean grow = cells[i] instanceof JScrollPane || cells[i] instanceof JTextField;
+            c.fill = grow ? GridBagConstraints.HORIZONTAL : GridBagConstraints.NONE;
+            c.weightx = grow ? 1 : 0;
+            form.add(cells[i], c);
+        }
+    }
+
+    private static String sel(JComboBox<String> c) {
+        Object v = c.isEditable() ? c.getEditor().getItem() : c.getSelectedItem();
+        return v == null ? "" : v.toString().trim();
+    }
+
+    private JsonObject keyJson() {
+        JsonObject k = new JsonObject();
+        k.addProperty("value", "rsa".equalsIgnoreCase(sel(alg)) ? key.getText() : key.getText().trim());
+        k.addProperty("encoding", sel(keyEnc));
+        return k;
+    }
+
+    /** The "adhoc" request for one action, from the form (package-private for tests). */
+    JsonObject args(String action) {
+        JsonObject a = new JsonObject();
+        a.addProperty("action", action);
+        a.addProperty("value", input.getText());
+        if (action.equals("encrypt") || action.equals("decrypt")) {
+            JsonObject c = new JsonObject();
+            String name = sel(alg).toLowerCase();
+            c.addProperty("alg", name);
+            c.addProperty("padding", sel(padding));
+            c.addProperty("inEncoding", sel(textEnc));
+            c.addProperty("outEncoding", sel(ctEnc));
+            if (kdf.getSelectedIndex() == 1) c.addProperty("kdf", "openssl-md5");
+            if (!name.equals("rsa") && kdf.getSelectedIndex() == 0) {
+                JsonObject ivSpec = new JsonObject();
+                switch (ivMode.getSelectedIndex()) {
+                    case 0:
+                        ivSpec.addProperty("value", iv.getText().trim());
+                        ivSpec.addProperty("encoding", sel(ivEnc));
+                        c.add("iv", ivSpec);
+                        break;
+                    case 1:
+                        ivSpec.addProperty("from", "prefix");
+                        c.add("iv", ivSpec);
+                        break;
+                    case 2: // the server only needs a place to read it from / write it to; the value travels as "iv"
+                        ivSpec.addProperty("from", "field");
+                        ivSpec.addProperty("in", "header");
+                        ivSpec.addProperty("name", "X-IV");
+                        ivSpec.addProperty("encoding", sel(ivEnc));
+                        c.add("iv", ivSpec);
+                        if (action.equals("decrypt")) a.addProperty("iv", iv.getText().trim());
+                        break;
+                    default: // none (ECB)
+                }
+            }
+            a.add("cipher", c);
+            a.add("key", keyJson());
+        } else {
+            a.addProperty("alg", sel(digestAlg));
+            a.addProperty("outEncoding", sel(digestEnc));
+            if (!action.equals("hash") && !key.getText().isBlank()) a.add("key", keyJson());
+            if (action.equals("verify")) a.addProperty("signature", signature.getText().trim());
+        }
+        return a;
+    }
+
+    private void run(String action) {
+        JsonObject a = args(action);
+        status.setText(action + "...");
+        new Thread(() -> {
+            String out;
+            String msg;
+            try {
+                JsonObject r = server.call("adhoc", a, TIMEOUT_MS);
+                if (action.equals("verify")) {
+                    boolean ok = r.get("matched").getAsBoolean();
+                    out = r.get("computed").getAsString();
+                    msg = (ok ? "MATCH: " : "NO MATCH: ") + r.get("note").getAsString();
+                } else {
+                    out = r.get("value").getAsString();
+                    msg = action + " ok";
+                    if (r.has("iv")) {
+                        String fresh = r.get("iv").getAsString();
+                        SwingUtilities.invokeLater(() -> iv.setText(fresh));
+                        msg += " (fresh IV written to the IV field)";
+                    }
+                }
+            } catch (ServerClient.ServerException ex) {
+                out = null;
+                String m = ex.getMessage();
+                msg = action + " failed: " + (m.contains("not running") ? "start the crypto server in the CryptoTrace tab first" : m);
+            }
+            final String o = out, s = msg;
+            SwingUtilities.invokeLater(() -> {
+                if (o != null) output.setText(o);
+                status.setText(s);
+            });
+        }, "cryptotrace-workbench").start();
+    }
+}
