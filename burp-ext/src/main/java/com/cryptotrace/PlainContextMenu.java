@@ -21,15 +21,17 @@ public final class PlainContextMenu implements ContextMenuItemsProvider {
     private final MontoyaApi api;
     private final Crypto crypto;
     private final WorkbenchTab workbench;
+    private final ScanTab jsScan;
 
     public PlainContextMenu(MontoyaApi api, Crypto crypto) {
-        this(api, crypto, null);
+        this(api, crypto, null, null);
     }
 
-    public PlainContextMenu(MontoyaApi api, Crypto crypto, WorkbenchTab workbench) {
+    public PlainContextMenu(MontoyaApi api, Crypto crypto, WorkbenchTab workbench, ScanTab jsScan) {
         this.api = api;
         this.crypto = crypto;
         this.workbench = workbench;
+        this.jsScan = jsScan;
     }
 
     @Override
@@ -43,6 +45,16 @@ public final class PlainContextMenu implements ContextMenuItemsProvider {
             item.addActionListener(e -> new Thread(() -> send(requests), "cryptotrace-send").start());
             items.add(item);
         }
+        if (jsScan != null) {
+            List<HttpRequestResponse> withBody = new ArrayList<>();
+            event.messageEditorRequestResponse().ifPresent(m -> { if (m.requestResponse().response() != null) withBody.add(m.requestResponse()); });
+            for (HttpRequestResponse rr : event.selectedRequestResponses()) if (rr.response() != null) withBody.add(rr);
+            if (!withBody.isEmpty()) {
+                JMenuItem scan = new JMenuItem("Scan JS for crypto (CryptoTrace)");
+                scan.addActionListener(e -> new Thread(() -> scanJs(withBody), "cryptotrace-jsscan").start());
+                items.add(scan);
+            }
+        }
         if (workbench != null) {
             event.messageEditorRequestResponse().ifPresent(m -> {
                 String text = selection(m);
@@ -53,6 +65,32 @@ public final class PlainContextMenu implements ContextMenuItemsProvider {
             });
         }
         return items;
+    }
+
+    /**
+     * Static scan of the selected responses. Ciphertext samples for the check come from this host's Proxy history
+     * (request bodies and query strings, non-script response bodies): only what Burp already has, nothing is sent.
+     */
+    private void scanJs(List<HttpRequestResponse> items) {
+        java.util.Map<String, List<String>> samplesByHost = new java.util.HashMap<>();
+        for (HttpRequestResponse rr : items) {
+            String host = rr.request().httpService().host();
+            List<String> samples = samplesByHost.computeIfAbsent(host, h -> {
+                List<String> texts = new ArrayList<>();
+                List<burp.api.montoya.proxy.ProxyHttpRequestResponse> hist = api.proxy().history(p -> p.finalRequest().httpService().host().equalsIgnoreCase(h));
+                for (int i = hist.size() - 1; i >= 0 && i >= hist.size() - 1500; i--) {
+                    burp.api.montoya.proxy.ProxyHttpRequestResponse p = hist.get(i);
+                    texts.add(p.finalRequest().query());
+                    texts.add(p.finalRequest().bodyToString());
+                    if (p.hasResponse() && p.response().body().length() < 262144) {
+                        String mime = String.valueOf(p.mimeType());
+                        if (!mime.equals("SCRIPT") && !mime.startsWith("IMAGE") && !mime.equals("CSS")) texts.add(p.response().bodyToString());
+                    }
+                }
+                return ScanTab.samples(texts);
+            });
+            jsScan.scan(rr.request().url(), rr.response().bodyToString(), samples);
+        }
     }
 
     /** The selected text of a message editor (request or response side), or null. */

@@ -2,6 +2,7 @@
 import { loadProfile, inScope, selftest } from './profile.mjs';
 import { transform, PLAIN_MARKER, errorText } from './message.mjs';
 import { adhoc } from './adhoc.mjs';
+import { staticScan } from './static-scan.mjs';
 
 export const VERSION = '0.10.0'; // same as the jar and the Chrome extension (Burp warns on a mismatch)
 
@@ -46,6 +47,9 @@ export function createEngine() {
 
     // Workbench (Burp tab): a cipher or digest typed by hand, no profile involved. See adhoc.mjs.
     adhoc: (req) => adhoc(req),
+
+    // Static scan of a JS file for crypto calls, checked against ciphertexts seen in traffic. See static-scan.mjs.
+    staticScan: (req) => staticScan(req),
 
     // Replaces all loaded profiles. A bad file is reported, the rest still load.
     load({ files = [] }) {

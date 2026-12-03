@@ -99,6 +99,15 @@ public final class SettingsTab {
         });
         wb.onReceive(() -> tabs.setSelectedComponent(c));
     }
+
+    /** Adds the JS scan sub-tab; "Open in Workbench" fills the Workbench and brings it to front. */
+    public void addScan(ScanTab scan, WorkbenchTab wb) {
+        Component c = scan.component();
+        tabs.addTab("JS scan", c);
+        tabs.setToolTipTextAt(tabs.getTabCount() - 1, "Crypto calls found in JavaScript responses (right-click > Scan JS for crypto)");
+        scan.onOpen(wb::load);
+        scan.onResults(() -> tabs.setSelectedComponent(c));
+    }
     private final JCheckBox oracleEnabled = new JCheckBox();
     private final JTextField oracleInterval = new JTextField(5);
 

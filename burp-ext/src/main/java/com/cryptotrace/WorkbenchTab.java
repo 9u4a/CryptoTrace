@@ -84,6 +84,47 @@ public final class WorkbenchTab {
         });
     }
 
+    /** "Open in Workbench" from the JS scan: fill the form from one finding (cipher, key, IV / digest). */
+    public void load(JsonObject f) {
+        SwingUtilities.invokeLater(() -> {
+            JsonObject c = f.has("cipher") && f.get("cipher").isJsonObject() ? f.getAsJsonObject("cipher") : null;
+            JsonObject k = f.has("key") && f.get("key").isJsonObject() ? f.getAsJsonObject("key") : null;
+            key.setText(k == null ? "" : ScanTab.str(k, "value"));
+            if (k != null) pick(keyEnc, ScanTab.str(k, "encoding"));
+            if (c != null) {
+                String a = ScanTab.str(c, "alg");
+                alg.setSelectedItem(a);
+                alg.getEditor().setItem(a);
+                if (c.has("padding")) pick(padding, ScanTab.str(c, "padding"));
+                kdf.setSelectedIndex(c.has("kdf") ? 1 : 0);
+                if (c.has("outEncoding")) pick(ctEnc, ScanTab.str(c, "outEncoding"));
+                JsonObject v = c.has("iv") && c.get("iv").isJsonObject() ? c.getAsJsonObject("iv") : null;
+                if (a.endsWith("-ecb")) ivMode.setSelectedIndex(3);
+                else if (v != null && "prefix".equals(ScanTab.str(v, "from"))) ivMode.setSelectedIndex(1);
+                else {
+                    ivMode.setSelectedIndex(0);
+                    iv.setText(v == null ? "" : ScanTab.str(v, "value"));
+                    if (v != null) pick(ivEnc, ScanTab.str(v, "encoding"));
+                }
+            }
+            if (f.has("digest")) pick(digestAlg, ScanTab.str(f, "digest"));
+            refreshEnabled();
+            String unknown = f.has("unknown") && !f.getAsJsonArray("unknown").isEmpty() ? " -- not found statically: "
+                    + f.getAsJsonArray("unknown").toString().replaceAll("[\\[\\]\"]", "").replace(",", ", ") : "";
+            say(null, "Loaded " + ScanTab.str(f, "call") + " (line " + (f.has("line") ? f.get("line").getAsInt() : 0) + ")" + unknown);
+            onReceive.run();
+        });
+    }
+
+    private static void pick(JComboBox<String> box, String value) {
+        for (int i = 0; i < box.getItemCount(); i++) {
+            if (box.getItemAt(i).equalsIgnoreCase(value)) {
+                box.setSelectedIndex(i);
+                return;
+            }
+        }
+    }
+
     // ---- layout ----
 
     private void build() {
